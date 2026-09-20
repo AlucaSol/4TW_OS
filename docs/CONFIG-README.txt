@@ -5,7 +5,9 @@ Do not change the key names. Do not add quotes around values.
 
 wifi_ssid_b64 and wifi_psk_b64 are UTF-8 Base64 text, NOT encryption.
 Anyone with this USB can decode them. Keep credentials out of source control.
-Both may be left empty, but then Wi-Fi will not connect.
+Both may be left empty, but then Wi-Fi will not connect. The easiest setup is
+to boot this USB, select Wi-Fi Setup, and use its Test and Save buttons. The
+manual Base64 method described here remains an alternative.
 
 start_url controls the one page Firefox opens. It must be an http:// or
 https:// URL with a valid hostname. HTTPS is recommended. A missing or invalid
@@ -53,8 +55,9 @@ or:
 
 set default_mode="offline"
 
-Both Online and Offline remain manually selectable for five seconds. Missing
-or invalid values safely default to Online. No rebuild or reflash is required.
+Online, Offline Typewriter and Wi-Fi Setup remain manually selectable for five
+seconds. Wi-Fi Setup is never an automatic default. Missing or invalid values
+safely default to Online. No rebuild or reflash is required.
 
 Offline Typewriter documents live on the separate FAT32 volume 4TW-WRITING.
 FocusWriter defaults to plain .txt in its Drafts folder. Press Ctrl+S for normal
@@ -63,5 +66,8 @@ saves; its emergency recovery cache is not ordinary timed document autosave.
 In Online mode, Ctrl+Alt+R completely restarts Firefox at start_url while
 preserving login cookies and site data. F5 remains an ordinary page refresh.
 Use Ctrl+Alt+Delete for clean shutdown before unplugging.
+While discharging, 4TW-OS warns once when battery charge crosses 10% and 6%.
+At 4% it confirms the battery is still discharging, then performs the same
+clean shutdown. Charging or ambiguous battery state never triggers shutdown.
 If Windows offers to format an unfamiliar Linux or EFI partition, CANCEL.
 Never format the Linux system or EFI partition.

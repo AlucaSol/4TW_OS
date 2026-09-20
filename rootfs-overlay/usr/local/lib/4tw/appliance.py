@@ -31,6 +31,8 @@ WRITING_STATUS = Path("/run/4tw/writing-status")
 WRITING_ROOT = Path("/writing")
 NETWORK_CONNECTION = Path("/run/NetworkManager/system-connections/4tw-wifi.nmconnection")
 NETWORK_UUID = "2d5b597a-e4aa-4499-8b09-7ba9ec67508d"
+NETWORK_TEST_UUID = "90e8b6d0-286e-4e2c-a725-95f5af6d9357"
+WIFI_SETUP_URL = "http://127.0.0.1:48771/"
 UTC_ZONE = "Etc/UTC"
 SYS_POWER = Path("/sys/class/power_supply")
 SYS_BACKLIGHT = Path("/sys/class/backlight")
@@ -57,6 +59,14 @@ class ApplianceConfig:
     diagnostics: tuple = ()
 
 
+@dataclass(frozen=True)
+class BatteryState:
+    name: str
+    path: Path
+    capacity: float | None
+    status: str
+
+
 def number(path):
     try:
         value = float(path.read_text().strip())
@@ -65,20 +75,58 @@ def number(path):
         return None
 
 
-def battery_text(root=SYS_POWER):
-    sections = []
-    for bat in sorted(root.glob("BAT*")):
-        if number(bat / "present") == 0:
+def battery_states(root=SYS_POWER):
+    """Read present BAT* devices once for both manual and automatic helpers."""
+    states = []
+    try:
+        batteries = sorted(root.glob("BAT*"))
+    except OSError:
+        batteries = []
+    for battery in batteries:
+        if number(battery / "present") == 0:
             continue
-        lines = []
-        capacity = number(bat / "capacity")
-        if capacity is not None and capacity <= 100:
-            lines.append(f"Battery: {capacity:.0f}%")
+        capacity = number(battery / "capacity")
+        if capacity is not None and capacity > 100:
+            capacity = None
         try:
-            status = (bat / "status").read_text().strip()
+            status = (battery / "status").read_text().strip()
         except OSError:
             status = ""
-        if status in {"Charging", "Discharging", "Full", "Not charging", "Unknown"}:
+        if status not in {"Charging", "Discharging", "Full", "Not charging", "Unknown"}:
+            status = ""
+        states.append(BatteryState(battery.name, battery, capacity, status))
+    return states
+
+
+def monitored_battery_state(root=SYS_POWER):
+    """Return a conservative aggregate suitable for warning/shutdown decisions."""
+    states = [state for state in battery_states(root) if state.capacity is not None]
+    if not states:
+        return None
+    statuses = {state.status for state in states}
+    if "Charging" in statuses:
+        status = "Charging"
+    elif statuses == {"Full"}:
+        status = "Full"
+    elif statuses == {"Discharging"}:
+        status = "Discharging"
+    else:
+        # Multiple/unknown states must never be interpreted as safe evidence
+        # for an automatic shutdown.
+        status = "Unknown"
+    return BatteryState("aggregate", root, min(state.capacity for state in states), status)
+
+
+def battery_text(root=SYS_POWER):
+    sections = []
+    states = battery_states(root)
+    for state in states:
+        bat = state.path
+        lines = []
+        capacity, status = state.capacity, state.status
+        if capacity is not None:
+            lines.append(f"Battery: {capacity:.0f}%")
+        if status:
             lines.append(f"Status: {status}")
         power = number(bat / "power_now")
         current = number(bat / "current_now")
@@ -111,8 +159,8 @@ def battery_text(root=SYS_POWER):
             lines.append(f"Estimated remaining: ~{minutes // 60}h {minutes % 60}m")
         if not lines:
             lines = ["Battery information unavailable"]
-        if len(list(root.glob("BAT*"))) > 1:
-            lines.insert(0, bat.name)
+        if len(states) > 1:
+            lines.insert(0, state.name)
         sections.append("\n".join(lines))
     return "\n\n".join(sections) or "Battery information unavailable"
 
@@ -366,12 +414,18 @@ def power_diagnostics():
     return "\n".join(lines)
 
 
-def notify(body):
-    subprocess.run([
-        "/usr/bin/notify-send", "--app-name=4TW-OS", "--expire-time=5000",
-        "--hint=string:x-canonical-private-synchronous:4tw-status",
-        "--", "4TW-OS", body,
-    ], check=False, timeout=5)
+def notify(body, expire_ms=5000):
+    if not isinstance(expire_ms, int) or not 1000 <= expire_ms <= 30000:
+        raise ValueError("Invalid notification timeout")
+    try:
+        result = subprocess.run([
+            "/usr/bin/notify-send", "--app-name=4TW-OS", f"--expire-time={expire_ms}",
+            "--hint=string:x-canonical-private-synchronous:4tw-status",
+            "--", "4TW-OS", body,
+        ], check=False, timeout=5)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def backlight_target(current, maximum, action):
@@ -596,11 +650,25 @@ def render_firefox_policy(base_policy, start_url, site_lock="auto", extra_domain
     return policy
 
 
-def write_firefox_policy(start_url, site_lock="auto", extra_domains=(),
-                         template_path=FIREFOX_POLICY_TEMPLATE, destination=FIREFOX_POLICY):
-    """Atomically install a policy, avoiding a USB write when it is unchanged."""
-    base = json.loads(template_path.read_text(encoding="utf-8"))
-    content = json.dumps(render_firefox_policy(base, start_url, site_lock, extra_domains), indent=2) + "\n"
+def render_wifi_setup_firefox_policy(base_policy):
+    """Create a setup-only policy which permits exactly the loopback form."""
+    policy = json.loads(json.dumps(base_policy))
+    policies = policy.get("policies")
+    if not isinstance(policies, dict) or not isinstance(policies.get("Preferences"), dict):
+        raise ValueError("Invalid Firefox base policy")
+    policies["WebsiteFilter"] = {
+        "Block": ["<all_urls>"],
+        "Exceptions": [WIFI_SETUP_URL + "*"],
+    }
+    policies["Preferences"].update({
+        "browser.formfill.enable": {"Value": False, "Status": "locked"},
+        "signon.rememberSignons": {"Value": False, "Status": "locked"},
+    })
+    return policy
+
+
+def _write_firefox_policy_object(policy, destination):
+    content = json.dumps(policy, indent=2) + "\n"
     try:
         if destination.read_text(encoding="utf-8") == content:
             return False
@@ -628,6 +696,19 @@ def write_firefox_policy(start_url, site_lock="auto", extra_domains=(),
     return True
 
 
+def write_firefox_policy(start_url, site_lock="auto", extra_domains=(),
+                         template_path=FIREFOX_POLICY_TEMPLATE, destination=FIREFOX_POLICY):
+    """Atomically install a policy, avoiding a USB write when it is unchanged."""
+    base = json.loads(template_path.read_text(encoding="utf-8"))
+    return _write_firefox_policy_object(
+        render_firefox_policy(base, start_url, site_lock, extra_domains), destination)
+
+
+def write_wifi_setup_firefox_policy(template_path=FIREFOX_POLICY_TEMPLATE, destination=FIREFOX_POLICY):
+    base = json.loads(template_path.read_text(encoding="utf-8"))
+    return _write_firefox_policy_object(render_wifi_setup_firefox_policy(base), destination)
+
+
 def read_validated_start_url(path=START_URL):
     try:
         return valid_start_url(path.read_text(encoding="utf-8").strip()) or DEFAULT_URL
@@ -638,7 +719,7 @@ def read_validated_start_url(path=START_URL):
 def boot_mode(cmdline):
     """Accept one explicit fixed kernel mode; all malformed input is Online."""
     values = [item.partition("=")[2] for item in cmdline.split() if item.startswith("4tw.mode=")]
-    return values[0] if len(values) == 1 and values[0] in {"online", "offline"} else "online"
+    return values[0] if len(values) == 1 and values[0] in {"online", "offline", "wifi-setup"} else "online"
 
 
 def _write_runtime(path, value):
@@ -963,13 +1044,18 @@ def parse_config(text, zoneinfo_root=ZONEINFO):
                            tuple(extra_domains), tuple(diagnostics))
 
 
-def nm_keyfile(ssid, psk):
+def nm_keyfile(ssid, psk, *, candidate=False):
     # NetworkManager/GLib keyfile escaping; SSID is an explicit byte array.
     escaped = psk.replace("\\", "\\\\").replace(" ", "\\s")
+    identifier = "4tw-wifi-test" if candidate else "4tw-wifi"
+    connection_uuid = NETWORK_TEST_UUID if candidate else NETWORK_UUID
+    autoconnect = "false" if candidate else "true"
+    hidden = "hidden=true\n" if candidate else ""
     return (
-        "[connection]\nid=4tw-wifi\nuuid=2d5b597a-e4aa-4499-8b09-7ba9ec67508d\n"
-        "type=wifi\nautoconnect=true\nautoconnect-retries=2\n\n"
-        "[wifi]\nmode=infrastructure\nssid=" + ";".join(str(c) for c in ssid) + ";\n\n"
+        f"[connection]\nid={identifier}\nuuid={connection_uuid}\n"
+        f"type=wifi\nautoconnect={autoconnect}\nautoconnect-retries=2\n\n"
+        "[wifi]\nmode=infrastructure\n" + hidden +
+        "ssid=" + ";".join(str(c) for c in ssid) + ";\n\n"
         "[wifi-security]\nkey-mgmt=wpa-psk\npsk=" + escaped + "\n\n"
         "[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n"
     )
@@ -994,7 +1080,10 @@ def configure_runtime():
     for diagnostic in config.diagnostics:
         print("4TW-OS: " + diagnostic + ".", flush=True)
     try:
-        write_firefox_policy(config.start_url, config.site_lock, config.allowed_extra_domains)
+        if mode == "wifi-setup":
+            write_wifi_setup_firefox_policy()
+        else:
+            write_firefox_policy(config.start_url, config.site_lock, config.allowed_extra_domains)
     except (OSError, ValueError, json.JSONDecodeError):
         # The build installs a safe default policy. Keep boot moving if an
         # unexpected filesystem error prevents the runtime refresh.
@@ -1017,6 +1106,15 @@ def configure_runtime():
     if mode == "offline":
         if not enter_offline():
             print("4TW-OS: writing storage is unavailable; the fixed session prompt will retry.", flush=True)
+        return
+
+    if mode == "wifi-setup":
+        _write_runtime(WIFI_STATUS, "setup")
+        if not _start_network():
+            print("4TW-OS: NetworkManager could not start; Wi-Fi Setup will report the adapter unavailable.", flush=True)
+        else:
+            _run_fixed(["/usr/bin/nmcli", "networking", "on"], timeout=5)
+            _run_fixed(["/usr/bin/nmcli", "radio", "wifi", "on"], timeout=5)
         return
 
     _write_runtime(WIFI_STATUS, "failed")

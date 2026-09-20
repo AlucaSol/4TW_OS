@@ -151,10 +151,223 @@ function Read-4twChecksum {
 }
 
 function Test-4twChecksumMatch {
-    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$ExpectedHash)
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$ExpectedHash,
+        [AllowEmptyString()][string]$ProgressActivity = '',
+        [scriptblock]$ProgressAction
+    )
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
-    return ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -eq
-        $ExpectedHash.ToLowerInvariant())
+    $actual = if ($ProgressActivity) {
+        Get-4twFileHashWithProgress $Path $ProgressActivity $ProgressAction
+    } else {
+        (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    return ($actual -eq $ExpectedHash.ToLowerInvariant())
+}
+
+function Format-4twElapsed {
+    param([Parameter(Mandatory)][TimeSpan]$Elapsed)
+    if ($Elapsed.TotalHours -ge 1) {
+        return ('{0}:{1:00}:{2:00}' -f [math]::Floor($Elapsed.TotalHours), $Elapsed.Minutes, $Elapsed.Seconds)
+    }
+    return ('{0:00}:{1:00}' -f [math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds)
+}
+
+function ConvertTo-4twProcessArgument {
+    param([AllowEmptyString()][string]$Argument)
+    if ($null -eq $Argument) { $Argument = '' }
+    if ($Argument.Length -gt 0 -and $Argument -notmatch '[\s"]') { return $Argument }
+    $result = [Text.StringBuilder]::new()
+    [void]$result.Append('"')
+    $backslashes = 0
+    foreach ($character in $Argument.ToCharArray()) {
+        if ($character -eq '\') {
+            $backslashes++
+            continue
+        }
+        if ($character -eq '"') {
+            [void]$result.Append(('\' * (($backslashes * 2) + 1)))
+            [void]$result.Append('"')
+            $backslashes = 0
+            continue
+        }
+        if ($backslashes -gt 0) { [void]$result.Append(('\' * $backslashes)) }
+        [void]$result.Append($character)
+        $backslashes = 0
+    }
+    if ($backslashes -gt 0) { [void]$result.Append(('\' * ($backslashes * 2))) }
+    [void]$result.Append('"')
+    return $result.ToString()
+}
+
+function Invoke-4twMonitoredProcess {
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [string[]]$Arguments = @(),
+        [string]$Activity = 'Working',
+        [ValidateRange(0.1, 3600.0)][double]$HeartbeatSeconds = 25,
+        [ValidateRange(10, 5000)][int]$PollMilliseconds = 100,
+        [scriptblock]$OutputAction,
+        [scriptblock]$HeartbeatAction
+    )
+    $startInfo = [Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $FilePath
+    $startInfo.Arguments = (($Arguments | ForEach-Object { ConvertTo-4twProcessArgument ([string]$_) }) -join ' ')
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $lastRealOutput = [TimeSpan]::Zero
+    $lastHeartbeat = [TimeSpan]::Zero
+    $heartbeatCount = 0
+    $standardOutputDone = $false
+    $standardErrorDone = $false
+    try {
+        if (-not $process.Start()) { throw "Could not start $FilePath." }
+        $standardOutputTask = $process.StandardOutput.ReadLineAsync()
+        $standardErrorTask = $process.StandardError.ReadLineAsync()
+        while (-not ($standardOutputDone -and $standardErrorDone -and $process.HasExited)) {
+            $readOutput = $false
+            while (-not $standardOutputDone -and $standardOutputTask.IsCompleted) {
+                $line = $standardOutputTask.GetAwaiter().GetResult()
+                if ($null -eq $line) { $standardOutputDone = $true; break }
+                $readOutput = $true
+                if ($null -ne $OutputAction) { & $OutputAction $line $false | Out-Null }
+                else { Write-Host $line }
+                $standardOutputTask = $process.StandardOutput.ReadLineAsync()
+            }
+            while (-not $standardErrorDone -and $standardErrorTask.IsCompleted) {
+                $line = $standardErrorTask.GetAwaiter().GetResult()
+                if ($null -eq $line) { $standardErrorDone = $true; break }
+                $readOutput = $true
+                if ($null -ne $OutputAction) { & $OutputAction $line $true | Out-Null }
+                else { Write-Host $line }
+                $standardErrorTask = $process.StandardError.ReadLineAsync()
+            }
+            if ($readOutput) { $lastRealOutput = $watch.Elapsed }
+            $quietFor = $watch.Elapsed - $lastRealOutput
+            $sinceHeartbeat = $watch.Elapsed - $lastHeartbeat
+            if (-not $process.HasExited -and
+                    $quietFor.TotalSeconds -ge $HeartbeatSeconds -and
+                    $sinceHeartbeat.TotalSeconds -ge $HeartbeatSeconds) {
+                $heartbeatCount++
+                $lastHeartbeat = $watch.Elapsed
+                if ($null -ne $HeartbeatAction) {
+                    & $HeartbeatAction $Activity $watch.Elapsed | Out-Null
+                } else {
+                    Write-Host ("Still working on {0}... {1} elapsed" -f
+                        $Activity, (Format-4twElapsed $watch.Elapsed)) -ForegroundColor DarkCyan
+                }
+            }
+            if (-not ($standardOutputDone -and $standardErrorDone -and $process.HasExited)) {
+                Start-Sleep -Milliseconds $PollMilliseconds
+            }
+        }
+        $process.WaitForExit()
+        $watch.Stop()
+        return [pscustomobject]@{
+            ExitCode = [int]$process.ExitCode
+            Elapsed = $watch.Elapsed
+            HeartbeatCount = $heartbeatCount
+        }
+    } finally {
+        if ($watch.IsRunning) { $watch.Stop() }
+        $process.Dispose()
+    }
+}
+
+function Invoke-4twProgressAction {
+    param(
+        [scriptblock]$Action,
+        [string]$Activity,
+        [long]$CompletedBytes,
+        [long]$TotalBytes,
+        [switch]$Finished
+    )
+    $percentage = if ($TotalBytes -eq 0) { 100 } else {
+        [math]::Min(100, [math]::Floor(($CompletedBytes * 100.0) / $TotalBytes))
+    }
+    if ($null -ne $Action) {
+        $finishedValue = [bool]$Finished
+        & $Action $Activity ([int]$percentage) $CompletedBytes $TotalBytes $finishedValue | Out-Null
+        return
+    }
+    if ($Finished) {
+        Write-Progress -Activity $Activity -Completed
+    } else {
+        Write-Progress -Activity $Activity -Status ("{0}% ({1:N1} of {2:N1} MiB)" -f
+            $percentage, ($CompletedBytes / 1MB), ($TotalBytes / 1MB)) -PercentComplete $percentage
+    }
+}
+
+function Copy-4twFileWithProgress {
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$Destination,
+        [string]$Activity = 'Copying verified release to Windows',
+        [scriptblock]$ProgressAction
+    )
+    $sourceStream = [IO.File]::Open($Source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $destinationStream = [IO.File]::Open($Destination, [IO.FileMode]::CreateNew,
+            [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            $buffer = New-Object byte[] (4MB)
+            $copied = 0L
+            Invoke-4twProgressAction $ProgressAction $Activity 0 $sourceStream.Length
+            while (($count = $sourceStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $destinationStream.Write($buffer, 0, $count)
+                $copied += $count
+                Invoke-4twProgressAction $ProgressAction $Activity $copied $sourceStream.Length
+            }
+            $destinationStream.Flush($true)
+            Invoke-4twProgressAction $ProgressAction $Activity $copied $sourceStream.Length -Finished
+        } finally {
+            $destinationStream.Dispose()
+        }
+    } finally {
+        $sourceStream.Dispose()
+    }
+}
+
+function Get-4twFileHashWithProgress {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string]$Activity = 'Verifying SHA-256',
+        [scriptblock]$ProgressAction
+    )
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try {
+        $buffer = New-Object byte[] (4MB)
+        $processed = 0L
+        Invoke-4twProgressAction $ProgressAction $Activity 0 $stream.Length
+        while (($count = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            [void]$algorithm.TransformBlock($buffer, 0, $count, $buffer, 0)
+            $processed += $count
+            Invoke-4twProgressAction $ProgressAction $Activity $processed $stream.Length
+        }
+        [void]$algorithm.TransformFinalBlock([byte[]]@(), 0, 0)
+        Invoke-4twProgressAction $ProgressAction $Activity $processed $stream.Length -Finished
+        return (($algorithm.Hash | ForEach-Object { $_.ToString('x2') }) -join '')
+    } finally {
+        $algorithm.Dispose()
+        $stream.Dispose()
+    }
+}
+
+function Get-4twArtifactConflictAction {
+    param([AllowEmptyString()][string]$Choice)
+    switch ($Choice.Trim().ToUpperInvariant()) {
+        'A' { return 'Archive' }
+        'D' { return 'Delete' }
+        'C' { return 'Cancel' }
+        default { return 'Invalid' }
+    }
 }
 
 function Get-4twProvenancePath {
@@ -440,7 +653,9 @@ function Export-4twVerifiedRelease {
         [Parameter(Mandatory)][string]$SourceRelease,
         [Parameter(Mandatory)][string]$SourceChecksum,
         [Parameter(Mandatory)][string]$OutputDirectory,
-        [string]$Timestamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd-HHmmss')
+        [string]$Timestamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd-HHmmss'),
+        [switch]$ShowProgress,
+        [scriptblock]$ProgressAction
     )
     $expected = Read-4twChecksum $SourceChecksum '4TW-OS_RELEASE.img.zst'
     $sourceSize = (Get-Item -LiteralPath $SourceRelease -ErrorAction Stop).Length
@@ -455,7 +670,8 @@ function Export-4twVerifiedRelease {
     $destinationReport = Join-Path $OutputDirectory 'VERIFICATION.txt'
     $destinationVerified = $false
     if (Test-Path -LiteralPath $destinationRelease -PathType Leaf) {
-        if (Test-4twChecksumMatch $destinationRelease $expected) {
+        $existingProgress = if ($ShowProgress) { 'Checking the existing Windows release' } else { '' }
+        if (Test-4twChecksumMatch $destinationRelease $expected $existingProgress $ProgressAction) {
             $destinationVerified = $true
         } else {
             $previous = Join-Path $OutputDirectory 'previous'
@@ -479,8 +695,14 @@ function Export-4twVerifiedRelease {
         if (Test-Path -LiteralPath $partialRelease) {
             Remove-Item -LiteralPath $partialRelease -Force
         }
-        Copy-Item -LiteralPath $SourceRelease -Destination $partialRelease -ErrorAction Stop
-        if (-not (Test-4twChecksumMatch $partialRelease $expected)) {
+        if ($ShowProgress) {
+            Copy-4twFileWithProgress $SourceRelease $partialRelease `
+                'Copying the verified release to Windows' $ProgressAction
+        } else {
+            Copy-Item -LiteralPath $SourceRelease -Destination $partialRelease -ErrorAction Stop
+        }
+        $copiedProgress = if ($ShowProgress) { 'Checking the copied release SHA-256' } else { '' }
+        if (-not (Test-4twChecksumMatch $partialRelease $expected $copiedProgress $ProgressAction)) {
             throw 'The copied Windows release differs from the verified WSL checksum and remains unpublished as a .partial file.'
         }
         Move-Item -LiteralPath $partialRelease -Destination $destinationRelease

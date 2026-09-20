@@ -1,0 +1,9 @@
+#!/usr/bin/python3 -I
+"""Run the root-owned loopback-only 4TW Wi-Fi setup service."""
+import sys
+sys.path.insert(0, "/usr/local/lib/4tw")
+from wifi_setup import serve
+
+if len(sys.argv) != 1:
+    raise SystemExit(2)
+serve()

@@ -1,0 +1,24 @@
+[Unit]
+Description=4TW-OS low-battery warnings and clean critical shutdown
+After=getty@tty1.service
+
+[Service]
+Type=simple
+User=kiosk
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+ExecStartPre=/usr/bin/sleep 5
+ExecStart=/usr/local/libexec/4tw-battery-monitor
+Restart=on-failure
+RestartSec=10
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

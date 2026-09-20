@@ -1,4 +1,48 @@
-# Build notes - 13 September 2026
+# Build notes - 20 September 2026
+
+## Battery protection and Wi-Fi Setup (no IMG build)
+
+The existing battery path now has one shared `BAT*` sysfs reader for both the
+manual Ctrl+Alt+B display and a 25-second monitor. The monitor warns once per
+discharge cycle on downward crossings of 10% and 6%. At 4% it displays the
+critical message, waits two seconds, rechecks that the battery is still
+Discharging and then invokes the exact existing `4tw-poweroff` clean path.
+Charging/Full resets volatile state; missing, mixed or unknown status never
+causes automatic shutdown.
+
+The pre-implementation audit found no UPower, `acpid`, desktop power manager or
+logind runtime capacity policy. Ubuntu's installed `systemd-battery-check` is
+an initramfs-only early-boot check around 5%, with an initrd failure action; it
+does not continuously protect an active writing session. A custom runtime
+monitor was therefore necessary. FocusWriter 1.9.0 retains its persistent
+five-minute emergency recovery cache, but exposes no verified timed save to the
+current file, so Ctrl+S and the 6% save warning remain important.
+
+GRUB now has a third manually selected `Wi-Fi Setup` entry. It starts a
+mode-gated root service bound only to `127.0.0.1:48771` and one ephemeral
+Firefox kiosk profile. A generated setup policy permits only that loopback
+form. Test Wi-Fi creates a mode-0600 NetworkManager keyfile in `/run`, supplies
+no password in process arguments or URLs, uses a fixed temporary UUID and an
+18-second total deadline, and never saves. Explicit Save Base64-encodes UTF-8
+values and atomically replaces only the two Wi-Fi keys while preserving every
+other config line. Untested/changed candidates require confirmation; Save and
+Restart performs a normal reboot to the ordinary menu. The Windows Base64
+method remains supported.
+
+The existing cached Ubuntu 26.04 `configure` stage was run and passed all
+source, rootfs, Sway, sudo, FocusWriter, Firefox/navigation and RTC checks. The
+configured runtime digest is
+`85f8948e513e4260b12a61f3e4306d6a4b91d7663bbfee8f52f8616a056150ac`.
+No package was added (installed-package size delta: 0 KiB), the package stage
+was not run, and no package was downloaded. The strict compressed-release
+limit in `build/release-size.sh` remains 2,147,483,648 bytes; the last built
+release was 1,457,909,845 bytes, leaving about 658 MiB, although the pending
+source must be measured again by the next combined Release build.
+
+Per the task constraint, `build-img.sh`, image verification, compression and
+Windows export were not run. The existing IMG therefore does not yet contain
+these changes. Exact runtime paths and deferred hardware tests are in
+`docs/BATTERY-WIFI-SETUP.md` and results are in `docs/VERIFICATION.md`.
 
 ## Dynamic site policy and Return Home (no IMG build)
 
@@ -253,10 +297,29 @@ write and checksum checks. The pre-correction Windows image is retained under
 `artifacts/pre-wifi-retry-monitor-fix-2026-09-08/`; the corrected Windows export
 independently matched the final native SHA-256.
 
-Artifact export uses one Windows `Copy-Item` from the WSL UNC path after native
-verification. Small logs/checksums are synchronized automatically, but the
-sparse IMG is not. The launcher copies under a `.partial` name, rehashes the
-complete Windows file, and publishes the final name only on a checksum match.
+Artifact export uses one sequential Windows file-stream copy from the WSL UNC
+path after native verification. Small logs/checksums are synchronized
+automatically, but the sparse IMG is not. The launcher copies under a `.partial`
+name, rehashes the complete Windows file, and publishes the final name only on
+a checksum match. Copy and hash percentages use actual byte counts.
+
+## Windows launcher progress feedback
+
+The Windows-facing launcher now gives all six Release stages a prominent
+heading, plain-language slow-step note, per-stage elapsed time and an `[OK]`
+completion line. The existing single `build/run-wsl.sh all` invocation remains
+the native orchestrator; its existing stage markers drive the headings, so the
+monitor does not start duplicate WSL jobs. Real stdout and stderr are streamed,
+and a heartbeat appears only after 25 seconds without output. Zstandard uses its
+own measured progress mode; stage 6 uses measured byte progress for copy and
+SHA-256. Failure output names the stage, actual child exit code and retained log.
+
+An unverified existing raw IMG is still never overwritten silently. The
+interactive launcher can archive it with UTC-stamped associated release files,
+delete only those fixed artifact paths after the user types `DELETE`, or cancel.
+The fixed-purpose Linux helper validates regular files, takes the build lock and
+refuses an attached loop image. This launcher-only change did not require or run
+a complete IMG build.
 
 This is a normal writable USB installation, not a RAM-root BCLD clone. Firefox login/profile state persists. Transient directories, logging and browser cache use RAM. There is no swap, automatic package-update timer, desktop workflow or normal administrative login.
 

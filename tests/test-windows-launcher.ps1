@@ -107,7 +107,7 @@ try {
         'export resumes safely after a prior partial-copy failure'
 
     $launcherText = Get-Content -Raw -LiteralPath (Join-Path $Project 'BUILD-4TW-OS.ps1')
-    Assert-Launcher ($launcherText.Contains('[6/6] Verifying and exporting the compressed release') -and
+    Assert-Launcher ($launcherText.Contains("Number = 6; Title = 'Verifying and exporting release'") -and
         $launcherText.Contains('4TW-OS_RELEASE.img.zst directly') -and
         -not $launcherText.Contains('Export-4twVerifiedOutput')) `
         'success workflow presents the compressed release and no raw-IMG export'

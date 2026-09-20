@@ -20,7 +20,9 @@ case "${1:-}" in
     notifications) stage=test-notifications ;;
     fix-timeout) stage=fix-config-timeout ;;
     fix-wifi-retry) stage=fix-wifi-retry ;;
-    *) echo 'Usage: run-wsl.sh all|status|host-deps|packages|configure|image|verify|release|release-status|vm-tools|boot-test|notifications|fix-timeout|fix-wifi-retry' >&2; exit 2 ;;
+    conflict-archive) stage=handle-img-conflict; stage_argument=--archive ;;
+    conflict-delete) stage=handle-img-conflict; stage_argument=--delete ;;
+    *) echo 'Usage: run-wsl.sh all|status|host-deps|packages|configure|image|verify|release|release-status|vm-tools|boot-test|notifications|fix-timeout|fix-wifi-retry|conflict-archive|conflict-delete' >&2; exit 2 ;;
 esac
 source "$SOURCE/build/source-copy.sh"
 sync_4tw_source "$SOURCE" "$NATIVE"

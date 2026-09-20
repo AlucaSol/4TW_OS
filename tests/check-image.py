@@ -23,11 +23,13 @@ check(writing[2] == "vfat" and {"noauto", "nofail", "noexec", "nodev", "nosuid",
       "fmask=0133", "dmask=0022"}.issubset(writing_options),
       "WRITING is user-writable FAT with noauto/noexec/nodev/nosuid restrictions")
 grub = (root / "boot/grub/grub.cfg").read_text()
-check(grub.count("menuentry ") == 2 and 'menuentry "4TW Online" --id online' in grub and
-      'menuentry "Offline Typewriter" --id offline' in grub and "password_pbkdf2 locked " in grub,
-      "exactly two appliance boot entries; GRUB command/edit access remains password-locked")
+check(grub.count("menuentry ") == 3 and 'menuentry "4TW Online" --id online' in grub and
+      'menuentry "Offline Typewriter" --id offline' in grub and
+      'menuentry "Wi-Fi Setup" --id wifi-setup' in grub and "password_pbkdf2 locked " in grub,
+      "exactly three appliance boot entries; GRUB command/edit access remains password-locked")
 check(entries[0][0] in grub and "quiet splash" in grub and grub.count("4tw.mode=online") == 1 and
-      grub.count("4tw.mode=offline") == 1, "both modes boot the exact USB root UUID with correct mode and Plymouth")
+      grub.count("4tw.mode=offline") == 1 and grub.count("4tw.mode=wifi-setup") == 1,
+      "all three modes boot the exact USB root UUID with correct mode and Plymouth")
 check('search --no-floppy --label --set=twconfig 4TW-CONFIG' in grub and
       'source "($twconfig)/4tw-boot.cfg"' in grub and grub.index("source ") < grub.index("set timeout=5"),
       "GRUB locates and reads the Windows-editable boot config before its countdown")
@@ -35,7 +37,7 @@ check('set default_mode="online"' in grub and 'if [ "$default_mode" = "offline" 
       'set default="offline"' in grub and 'set default="online"' in grub,
       "missing/invalid boot configuration safely selects Online; Offline maps explicitly")
 check("set timeout=5" in grub and "set timeout_style=menu" in grub,
-      "both choices remain visible and manually selectable for five seconds")
+      "all three choices remain visible and manually selectable for five seconds")
 check((root / "config/4tw-boot.cfg").read_text() == (project / "config/4tw-boot.cfg").read_text(),
       "final CONFIG includes the editable default-mode file")
 check((root / "writing/Drafts").is_dir() and

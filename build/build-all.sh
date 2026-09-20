@@ -73,11 +73,17 @@ archive_previous_image() {
 run_stage() {
     local number=$1 label=$2 script=$3 log=$4
     printf '\n[%s/6] %s\n' "$number" "$label"
+    printf '[%s] START [%s/6] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        "$number" "$label" >> "$ARTIFACTS/$log"
     if ! bash "$PROJECT/build/$script" 2>&1 | tee -a "$ARTIFACTS/$log"; then
+        printf '[%s] FAILED [%s/6] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            "$number" "$label" >> "$ARTIFACTS/$log"
         echo "4TW-OS build stopped: [$number/6] $label failed." >&2
         echo "Detailed log: $ARTIFACTS/$log" >&2
         return 1
     fi
+    printf '[%s] OK [%s/6] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        "$number" "$label" >> "$ARTIFACTS/$log"
 }
 
 case "${1:-}" in

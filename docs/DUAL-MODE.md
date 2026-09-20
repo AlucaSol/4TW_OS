@@ -1,4 +1,4 @@
-# Online and Offline modes
+# Appliance boot modes
 
 4TW-OS is one Ubuntu installation with one signed Ubuntu boot chain and one
 root filesystem. Its five-second boot menu always offers:
@@ -6,6 +6,8 @@ root filesystem. Its five-second boot menu always offers:
 - **4TW Online** — starts Wi-Fi and one Firefox kiosk at 4thewords.
 - **Offline Typewriter** — leaves Firefox closed, stops networking and network
   time, mounts `4TW-WRITING` at `/writing`, and opens one FocusWriter window.
+- **Wi-Fi Setup** — opens a local-only form for entering, testing and saving
+  Wi-Fi credentials. It does not provide general web browsing.
 
 The menu defaults to Online. To change only the automatic choice, edit
 `4TW-CONFIG\4tw-boot.cfg` in Windows Notepad:
@@ -20,7 +22,8 @@ or:
 set default_mode="offline"
 ```
 
-Both manual choices and the five-second countdown remain. A missing, unreadable
+All three manual choices and the five-second countdown remain. Wi-Fi Setup is
+never selected automatically. A missing, unreadable
 or unsupported value falls back to Online. Changing the file requires neither
 an IMG rebuild nor reflashing.
 
@@ -47,6 +50,21 @@ Retry Wi-Fi, Offline Typewriter, or Shut Down. Offline is entered in the same
 boot only when selected; it is never selected automatically because Wi-Fi
 failed.
 
+## Wi-Fi Setup
+
+Select **Wi-Fi Setup** at boot, type the network name and password, then select
+**Test Wi-Fi**. Testing uses a temporary NetworkManager profile and does not
+change the saved `4tw.cfg`. After a successful test, select **Save Wi-Fi
+Settings** or **Save and Restart Online**. Untested settings can still be saved
+after an explicit confirmation, which allows setup for a network at another
+location. A blank password keeps the saved password only when the displayed
+SSID is unchanged.
+
+The form is served only at `http://127.0.0.1:48771/`. Its Firefox profile is
+temporary, stores no form history or passwords, and is separate from the Online
+profile. Association is the test criterion; Wi-Fi Setup does not open captive
+portal browsing. The manual Windows/Base64 method remains supported.
+
 ## Windows access and safe removal
 
 After 4TW-OS has powered off completely, boot Windows and open the removable
@@ -65,7 +83,10 @@ an unfamiliar Linux system or EFI partition.
    eligible file opens.
 4. Make the configured Wi-Fi unavailable, boot Online, confirm the fixed three
    choices, select Offline, and confirm FocusWriter starts without rebooting.
-5. In Offline mode test Ctrl+Alt+B, Ctrl+Alt+Left/Right, Ctrl+Alt+Delete and the
+5. Select Wi-Fi Setup; test a wrong SSID, a wrong password and then valid
+   credentials. Confirm testing alone does not change `4tw.cfg`, then save and
+   restart Online. Confirm the setup browser never leaves its local form.
+6. In Offline mode test Ctrl+Alt+B, Ctrl+Alt+Left/Right, Ctrl+Alt+Delete and the
    physical power button.
 
 These physical tests are not claimed as passed until performed on the Acer.

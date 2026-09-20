@@ -44,10 +44,12 @@ check(policy["Preferences"]["browser.sessionstore.interval"]["Value"] == 300000,
 sway = read("/etc/4tw/sway.conf")
 online_sway = read("/etc/4tw/sway-online.conf")
 offline_sway = read("/etc/4tw/sway-offline.conf")
+setup_sway = read("/etc/4tw/sway-wifi-setup.conf")
 active = [line.strip() for line in sway.splitlines() if line.strip() and not line.lstrip().startswith("#")]
 online_active = [line.strip() for line in online_sway.splitlines() if line.strip() and not line.lstrip().startswith("#")]
 offline_active = [line.strip() for line in offline_sway.splitlines() if line.strip() and not line.lstrip().startswith("#")]
-check(not any(re.match(r"(bar|bindcode|mode|workspace)\b", line) for line in active + online_active + offline_active),
+setup_active = [line.strip() for line in setup_sway.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+check(not any(re.match(r"(bar|bindcode|mode|workspace)\b", line) for line in active + online_active + offline_active + setup_active),
       "Sway has no bar, workspace UI or hidden key modes")
 expected = {
     "bindsym --inhibited --no-repeat Ctrl+Mod1+b exec /usr/local/bin/4tw-battery",
@@ -69,6 +71,13 @@ check(online_active[0] == "include /etc/4tw/sway.conf" and
       "Online mode adds only the fixed Return Home control and Online launcher")
 check(offline_active == ["include /etc/4tw/sway.conf", "exec /usr/local/libexec/4tw-typewriter"],
       "Offline mode includes only shared controls and the fixed typewriter launcher")
+check(setup_active[0] == "include /etc/4tw/sway.conf" and
+      {line for line in setup_active if line.startswith("exec ")} ==
+      {"exec /usr/local/libexec/4tw-wifi-setup-browser"} and
+      all(shortcut in setup_active for shortcut in ("bindsym --inhibited Ctrl+l nop",
+                                                     "bindsym --inhibited Ctrl+t nop",
+                                                     "bindsym --inhibited Ctrl+Shift+i nop")),
+      "Wi-Fi Setup has one fixed browser launcher and no ordinary browser escape controls")
 check('for_window [app_id="focuswriter" title="^FocusWriter$"] fullscreen enable' in active,
       "only the FocusWriter main window is forced fullscreen; its dialogs remain transient")
 check("Ctrl+n nop" in online_sway and "Ctrl+o nop" in online_sway and "Ctrl+s nop" in online_sway and
@@ -116,9 +125,9 @@ check('"DefaultFormat": "txt"' in typewriter and '"Location": "/writing/Drafts"'
 session = read("/usr/local/libexec/4tw-session")
 check("MOZ_ENABLE_WAYLAND=1" in session and "WLR_DRM_DEVICES" in session and "/usr/local/bin/4tw-select-gpu" in session,
       "native Wayland and safe internal-panel DRM selection are configured")
-check("sway-online.conf" in session and "sway-offline.conf" in session and
+check("sway-online.conf" in session and "sway-offline.conf" in session and "sway-wifi-setup.conf" in session and
       '[ "$mode" = online ] && [ "$next" = offline ]' in session,
-      "session selects one mode and permits only the fixed same-boot Online-to-Offline transition")
+      "session selects one of three modes and permits only the fixed same-boot Online-to-Offline transition")
 for variable in ("DRI_PRIME", "__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME", "VK_LAYER_NV_optimus"):
     check(variable in session, "discrete-GPU offload variable is cleared: " + variable)
 acceleration_config = json.dumps(policy) + session + browser + browser_session
@@ -135,8 +144,11 @@ for path in ("usr/local/bin/4tw-battery", "usr/local/bin/4tw-brightness", "usr/l
              "usr/local/sbin/4tw-keyboard-backlight", "usr/local/sbin/4tw-poweroff",
              "usr/local/sbin/4tw-configure", "usr/local/sbin/4tw-power-setup", "usr/local/lib/4tw/appliance.py",
              "usr/local/lib/4tw/browser_session.py", "usr/local/lib/4tw/rtc_clock.py", "usr/local/lib/4tw/timezone_provider.py",
+             "usr/local/lib/4tw/battery_monitor.py", "usr/local/lib/4tw/wifi_setup.py",
              "usr/local/libexec/4tw-browser", "usr/local/libexec/4tw-return-home", "usr/local/libexec/4tw-timezone-auto",
              "usr/local/libexec/4tw-online", "usr/local/libexec/4tw-switch-offline", "usr/local/libexec/4tw-typewriter",
+             "usr/local/libexec/4tw-battery-monitor", "usr/local/libexec/4tw-wifi-setup-server",
+             "usr/local/libexec/4tw-wifi-setup-browser",
              "usr/local/sbin/4tw-retry-wifi", "usr/local/sbin/4tw-enter-offline",
              "etc/4tw/firefox-policies.base.json", "etc/4tw/timezone-provider.json", "etc/NetworkManager/dispatcher.d/50-4tw-timezone",
              "etc/sudoers.d/4tw-kiosk"):
@@ -145,11 +157,31 @@ for path in ("usr/local/bin/4tw-battery", "usr/local/bin/4tw-brightness", "usr/l
 check("unmanaged-devices=type:ethernet" in read("/etc/NetworkManager/conf.d/4tw.conf"), "wired interfaces are unmanaged")
 check((root / "etc/systemd/system/NetworkManager-wait-online.service").is_symlink(), "NetworkManager wait-online disabled")
 check(not (root / "etc/systemd/system/multi-user.target.wants/NetworkManager.service").exists(),
-      "NetworkManager is started only by Online mode, not globally at boot")
+      "NetworkManager is not global; only network-using modes acquire it")
 check("TimeoutStartSec=35" in read("/etc/systemd/system/4tw-configure.service"), "Wi-Fi startup has a bounded timeout")
 check("Wants=NetworkManager.service" not in read("/etc/systemd/system/4tw-configure.service"),
       "Offline configuration does not acquire a NetworkManager dependency")
 check("source " not in read("/usr/local/sbin/4tw-configure") and "shell=True" not in read("/usr/local/lib/4tw/appliance.py"), "config parser never sources shell code")
+setup_service = read("/etc/systemd/system/4tw-wifi-setup.service")
+check((root / "etc/systemd/system/multi-user.target.wants/4tw-wifi-setup.service").is_symlink() and
+      "ConditionKernelCommandLine=4tw.mode=wifi-setup" in setup_service and
+      "Wants=NetworkManager.service" not in setup_service and
+      "IPAddressDeny=any" in setup_service and "IPAddressAllow=localhost" in setup_service and
+      "ReadWritePaths=/config /run/4tw /run/NetworkManager/system-connections" in setup_service,
+      "Wi-Fi Setup is mode-gated without pulling networking into other modes, loopback-confined and narrowly writable")
+wifi_setup_source = read("/usr/local/lib/4tw/wifi_setup.py")
+wifi_setup_browser = read("/usr/local/libexec/4tw-wifi-setup-browser")
+check('SETUP_HOST = "127.0.0.1"' in wifi_setup_source and '"0.0.0.0"' not in wifi_setup_source and
+      "TEST_TIMEOUT = 18" in wifi_setup_source and "shell=True" not in wifi_setup_source + wifi_setup_browser,
+      "Wi-Fi testing is loopback-only, bounded to 18 seconds and never invokes a shell")
+check("nm_keyfile(credentials.ssid, credentials.psk, candidate=True)" in wifi_setup_source and
+      "os.replace(temporary, path)" in wifi_setup_source and "os.fsync" in wifi_setup_source and
+      '"wifi_ssid_b64", "wifi_psk_b64"' in wifi_setup_source,
+      "Wi-Fi candidates use a runtime keyfile and only Wi-Fi config keys are atomically replaced")
+check('runtime / "4tw-wifi-setup-profile"' in wifi_setup_browser and
+      'shutil.rmtree(profile, ignore_errors=True)' in wifi_setup_browser and
+      "/home/kiosk/.mozilla/4tw" not in wifi_setup_browser,
+      "Wi-Fi Setup uses a disposable runtime Firefox profile without touching Online state")
 check(not (root / "etc/adjtime").exists(),
       "no persistent local-RTC or Linux RTC-maintenance state is installed")
 check(read("/etc/timezone").strip() == "Etc/UTC", "fresh-install timezone fallback is Etc/UTC")
@@ -218,6 +250,19 @@ check("ExecStart=/usr/local/sbin/4tw-power-setup" in power_service and "TimeoutS
       "fixed-purpose power policy runs once with a short timeout")
 check((root / "etc/systemd/system/multi-user.target.wants/4tw-power-setup.service").is_symlink(),
       "power policy service is enabled")
+battery_service = read("/etc/systemd/system/4tw-battery-monitor.service")
+battery_source = read("/usr/local/lib/4tw/battery_monitor.py")
+check((root / "etc/systemd/system/multi-user.target.wants/4tw-battery-monitor.service").is_symlink() and
+      "ExecStart=/usr/local/libexec/4tw-battery-monitor" in battery_service,
+      "battery monitor is enabled in every appliance mode")
+check("LOW_WARNING = 10" in battery_source and "CRITICAL_WARNING = 6" in battery_source and
+      "SHUTDOWN_LEVEL = 4" in battery_source and "POLL_SECONDS = 25" in battery_source and
+      '["/usr/bin/sudo", "-n", "/usr/local/sbin/4tw-poweroff"]' in battery_source and
+      "shell=True" not in battery_source,
+      "battery monitor has fixed thresholds, a 25-second poll and only the clean shutdown path")
+check("monitored_battery_state" in battery_source and
+      "battery_states(root)" in read("/usr/local/lib/4tw/appliance.py"),
+      "automatic and manual battery displays share the BAT* sysfs reader")
 for unit in ("dpkg-db-backup.timer", "e2scrub_all.timer", "e2scrub_reap.service", "motd-news.timer",
              "ua-timer.timer", "ubuntu-advantage.service", "ua-reboot-cmds.service"):
     check((root / "etc/systemd/system" / unit).is_symlink(), unit + " is disabled and masked")
@@ -232,7 +277,8 @@ for helper in ("/usr/local/bin/4tw-select-gpu", "/usr/local/bin/4tw-power-status
                "/usr/local/libexec/4tw-timezone-auto", "/usr/local/libexec/4tw-typewriter",
                "/usr/local/libexec/4tw-browser", "/usr/local/libexec/4tw-return-home",
                "/usr/local/libexec/4tw-online", "/usr/local/sbin/4tw-retry-wifi",
-               "/usr/local/sbin/4tw-enter-offline"):
+               "/usr/local/sbin/4tw-enter-offline", "/usr/local/libexec/4tw-battery-monitor",
+               "/usr/local/libexec/4tw-wifi-setup-server", "/usr/local/libexec/4tw-wifi-setup-browser"):
     check("len(sys.argv) != 1" in read(helper), helper + " rejects all arguments")
 keyboard_helper = read("/usr/local/sbin/4tw-keyboard-backlight")
 keyboard_ui = read("/usr/local/bin/4tw-keyboard-brightness")
@@ -251,7 +297,7 @@ check(passwd["kiosk"][-1] == "/usr/local/libexec/4tw-session", "kiosk login prog
 installed = set(subprocess.check_output(["chroot", str(root), "dpkg-query", "-W", "-f=${Package}\n"], text=True).splitlines())
 for package in ("openssh-server", "dropbear", "xterm", "foot", "gnome-terminal", "konsole", "nautilus", "thunar", "dolphin", "swaybar", "wofi", "rofi", "gdm3", "sddm", "lightdm", "snapd",
                 "cups", "cups-daemon", "avahi-daemon", "bluez", "modemmanager", "packagekit", "power-profiles-daemon", "whoopsie",
-                "geoclue-2.0", "libtimezonemap1", "libtimezonemap-data"):
+                "geoclue-2.0", "libtimezonemap1", "libtimezonemap-data", "upower", "acpid", "network-manager-gnome"):
     check(package not in installed, package + " is not installed")
 check("chrony" in installed and "tzdata" in installed, "lightweight NTP and installed IANA timezone data are present")
 check("focuswriter" in installed and "qt6-wayland" in installed, "Ubuntu FocusWriter and native Qt Wayland support are installed")

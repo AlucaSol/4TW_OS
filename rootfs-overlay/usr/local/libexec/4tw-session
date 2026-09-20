@@ -18,7 +18,11 @@ case "$gpu" in
 esac
 unset gpu
 mode=$(/usr/bin/cat /run/4tw/mode 2>/dev/null)
-case "$mode" in offline) config=/etc/4tw/sway-offline.conf ;; *) mode=online; config=/etc/4tw/sway-online.conf ;; esac
+case "$mode" in
+    offline) config=/etc/4tw/sway-offline.conf ;;
+    wifi-setup) config=/etc/4tw/sway-wifi-setup.conf ;;
+    *) mode=online; config=/etc/4tw/sway-online.conf ;;
+esac
 /usr/bin/dbus-run-session -- /usr/bin/sway --config "$config"
 # Only the fixed failed-Wi-Fi action can change Online to Offline. Start a new
 # compositor session in that one case; every other compositor exit powers off.

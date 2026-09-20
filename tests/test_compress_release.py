@@ -98,7 +98,7 @@ class CompressReleaseTests(unittest.TestCase):
         setup = (PROJECT / "build/setup-host.sh").read_text(encoding="utf-8")
         self.assertIn("util-linux zstd", setup)
         source = (PROJECT / "build/compress-release.sh").read_text(encoding="utf-8")
-        self.assertIn('zstd -T0 -10 --force "$IMAGE"', source)
+        self.assertIn('zstd -T0 -10 --force --progress "$IMAGE"', source)
         self.assertNotIn("--ultra", source)
         wrapper = (PROJECT / "build/run-wsl.sh").read_text(encoding="utf-8")
         self.assertIn("--exclude='*.img.zst'", wrapper)

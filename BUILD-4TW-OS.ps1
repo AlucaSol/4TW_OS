@@ -13,6 +13,47 @@ $StatePath = Join-Path $PSScriptRoot '.4tw-launcher-state.json'
 $ModulePath = Join-Path $PSScriptRoot 'build\windows-launcher.psm1'
 Import-Module $ModulePath -Force
 $ProvenancePath = $null
+$TotalBuildWatch = [Diagnostics.Stopwatch]::StartNew()
+$FailureContext = $null
+$BuildStages = @(
+    [pscustomobject]@{
+        Number = 1; Title = 'Preparing Ubuntu packages'; Complete = 'Package preparation complete'
+        Description = 'Preparing the Ubuntu and Firefox packages used by 4TW-OS.'
+        Slow = 'The first build may take a while. Later builds reuse the package cache.'
+        Log = 'prepare-packages.log'; ConsoleTitle = 'Preparing packages'
+    },
+    [pscustomobject]@{
+        Number = 2; Title = 'Configuring 4TW-OS'; Complete = '4TW-OS configuration complete'
+        Description = 'Configuring and testing the 4TW-OS Linux filesystem.'
+        Slow = 'Some configuration checks may be quiet for a few minutes.'
+        Log = 'configure-rootfs.log'; ConsoleTitle = 'Configuring system'
+    },
+    [pscustomobject]@{
+        Number = 3; Title = 'Creating USB image'; Complete = 'USB image created'
+        Description = 'Preparing the final writable USB disk image.'
+        Slow = 'This step may take several minutes. Please do not close this window.'
+        Log = 'build-img.log'; ConsoleTitle = 'Creating IMG'
+    },
+    [pscustomobject]@{
+        Number = 4; Title = 'Verifying USB image'; Complete = 'USB image verified'
+        Description = 'Checking the exact Release image, boot files and kiosk configuration.'
+        Slow = 'Verification can be quiet while the image is inspected.'
+        Log = 'verify-img.log'; ConsoleTitle = 'Verifying IMG'
+    },
+    [pscustomobject]@{
+        Number = 5; Title = 'Compressing release'; Complete = 'Zstandard release created'
+        Description = 'Compressing the verified IMG for GitHub and direct Rufus use.'
+        Slow = 'This may take several minutes. Zstandard shows measured progress when available.'
+        Log = 'compress-release.log'; ConsoleTitle = 'Compressing release'
+    },
+    [pscustomobject]@{
+        Number = 6; Title = 'Verifying and exporting release'; Complete = 'Release verification and export complete'
+        Description = 'Copying the compressed release to Windows and checking its SHA-256.'
+        Slow = 'Copy and checksum percentages are based on the actual file size.'
+        Log = 'RELEASE.txt'; ConsoleTitle = 'Exporting release'
+    }
+)
+$BuildStageCount = $BuildStages.Count
 
 function Write-4twBanner {
     param([string[]]$Lines)
@@ -21,6 +62,49 @@ function Write-4twBanner {
     foreach ($line in $Lines) { Write-Host $line -ForegroundColor Cyan }
     Write-Host '==================================================' -ForegroundColor Cyan
     Write-Host ''
+}
+
+function Set-4twConsoleTitle {
+    param([string]$Title)
+    try { $Host.UI.RawUI.WindowTitle = "4TW-OS Builder - $Title" } catch { }
+}
+
+function Get-4twStageDefinition {
+    param([int]$Number)
+    return $BuildStages | Where-Object Number -eq $Number | Select-Object -First 1
+}
+
+function Write-4twStageHeader {
+    param([Parameter(Mandatory)]$Stage, [switch]$Reused)
+    Set-4twConsoleTitle $Stage.ConsoleTitle
+    Write-Host ''
+    Write-Host '============================================================' -ForegroundColor Cyan
+    Write-Host ("[{0}/{1}] {2}" -f $Stage.Number, $BuildStageCount, $Stage.Title) -ForegroundColor Cyan
+    Write-Host '============================================================' -ForegroundColor Cyan
+    Write-Host ''
+    Write-Host $Stage.Description
+    if (-not $Reused -and $Stage.Slow) { Write-Host $Stage.Slow -ForegroundColor Yellow }
+    Write-Host 'Elapsed: 00:00'
+    Write-Host ''
+    return [Diagnostics.Stopwatch]::StartNew()
+}
+
+function Write-4twStageComplete {
+    param([Parameter(Mandatory)]$Stage, [Parameter(Mandatory)][Diagnostics.Stopwatch]$Watch,
+        [switch]$Reused)
+    if ($Watch.IsRunning) { $Watch.Stop() }
+    $suffix = if ($Reused) { ' (verified result reused)' } else { '' }
+    Write-Host ("[OK] {0}{1} - {2}" -f $Stage.Complete, $suffix,
+        (Format-4twElapsed $Watch.Elapsed)) -ForegroundColor Green
+}
+
+function Set-4twStageFailure {
+    param([Parameter(Mandatory)]$Stage, [int]$ExitCode, [string]$LogPath)
+    $script:FailureContext = [pscustomobject]@{
+        Stage = $Stage.Title
+        ExitCode = $ExitCode
+        Log = $LogPath
+    }
 }
 
 function Wait-4twUser {
@@ -48,16 +132,68 @@ function Invoke-4twCapture {
 }
 
 function Invoke-4twLive {
-    param([Parameter(Mandatory)][string]$FilePath, [string[]]$Arguments = @())
-    $oldPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        & $FilePath @Arguments 2>&1 | ForEach-Object { Write-Host "$_" }
-        $code = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $oldPreference
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [string[]]$Arguments = @(),
+        [string]$Activity = 'the current setup step'
+    )
+    $result = Invoke-4twMonitoredProcess -FilePath $FilePath -Arguments $Arguments `
+        -Activity $Activity -HeartbeatSeconds 25
+    return [int]$result.ExitCode
+}
+
+function Resolve-4twExistingImageConflict {
+    param(
+        [Parameter(Mandatory)][string]$WslPath,
+        [Parameter(Mandatory)][string]$RepositoryWslPath,
+        [Parameter(Mandatory)][string]$NativeBuildPath,
+        [Parameter(Mandatory)][string]$StatusText
+    )
+    $actionable = $StatusText -match '(?i)existing IMG|IMG has no valid adjacent checksum'
+    if (-not $actionable) { throw $StatusText.Trim() }
+    if ($NonInteractive) {
+        throw ('Existing Release IMG found at ' + $NativeBuildPath +
+            '/artifacts/4TW-OS_RELEASE.img. Run BUILD-4TW-OS.cmd interactively to archive or delete it safely.')
     }
-    return [int]$code
+    while ($true) {
+        Write-4twBanner @(
+            'EXISTING RELEASE IMG FOUND',
+            '',
+            'The builder will not overwrite an unverified existing image.',
+            '',
+            '[A] Archive the old release and continue (recommended)',
+            '[D] Delete the old release and continue',
+            '[C] Cancel',
+            '',
+            "Native file: $NativeBuildPath/artifacts/4TW-OS_RELEASE.img"
+        )
+        $action = Get-4twArtifactConflictAction (Read-Host 'Choose A, D or C')
+        if ($action -eq 'Invalid') {
+            Write-Host 'Please enter A, D or C.' -ForegroundColor Yellow
+            continue
+        }
+        if ($action -eq 'Cancel') { throw 'Build cancelled. The existing IMG was left unchanged.' }
+        if ($action -eq 'Delete') {
+            Write-Host 'Delete removes only the conflicting 4TW-OS release files shown above.' -ForegroundColor Yellow
+            if ((Read-Host 'Type DELETE to confirm') -cne 'DELETE') {
+                Write-Host 'Delete was not confirmed. No file was changed.' -ForegroundColor Yellow
+                continue
+            }
+        }
+        $command = if ($action -eq 'Archive') { 'conflict-archive' } else { 'conflict-delete' }
+        $label = if ($action -eq 'Archive') { 'archiving the existing Release IMG' } else {
+            'deleting the existing Release IMG'
+        }
+        $result = Invoke-4twMonitoredProcess -FilePath $WslPath -Arguments @(
+            '-d', $Distro, '-u', 'root', '--cd', $RepositoryWslPath,
+            '--', 'bash', 'build/run-wsl.sh', $command
+        ) -Activity $label -HeartbeatSeconds 25
+        if ($result.ExitCode -ne 0) {
+            throw "The existing IMG could not be handled safely (exit code $($result.ExitCode)). No new image was started."
+        }
+        Write-Host '[OK] Existing Release IMG handled safely. The build can continue.' -ForegroundColor Green
+        return
+    }
 }
 
 function Save-4twState {
@@ -339,42 +475,108 @@ try {
     } | Out-Null
     $buildStatus = Invoke-4twCapture $wslPath @('-d', $Distro, '-u', 'root', '--cd', $repoWsl,
         '--', 'bash', 'build/run-wsl.sh', 'status')
-    if ($buildStatus.ExitCode -eq 20) { throw $buildStatus.Text.Trim() }
+    if ($buildStatus.ExitCode -eq 20) {
+        Resolve-4twExistingImageConflict $wslPath $repoWsl $nativeBuild $buildStatus.Text
+        $buildStatus = Invoke-4twCapture $wslPath @('-d', $Distro, '-u', 'root', '--cd', $repoWsl,
+            '--', 'bash', 'build/run-wsl.sh', 'status')
+    }
     if ($buildStatus.ExitCode -notin @(0, 10)) { throw 'Could not determine the resumable build state.' }
     if ($buildStatus.ExitCode -eq 10) {
         Write-Host 'Checking the authenticated Ubuntu and Mozilla package sources...'
         if ((Invoke-4twLive $wslPath @('-d', $Distro, '-u', 'root', '--cd', $repoWsl,
-            '--', 'bash', 'build/check-internet.sh')) -ne 0) {
+            '--', 'bash', 'build/check-internet.sh') 'the package-source check') -ne 0) {
             throw 'Required Ubuntu or Mozilla package sources are not reachable. No image build was started.'
         }
-        Write-Host 'Starting the resumable six-stage Release workflow.' -ForegroundColor Green
+        Write-Host ("Starting the resumable {0}-stage Release workflow." -f $BuildStageCount) -ForegroundColor Green
         Write-Host 'The first package preparation is normally the longest stage.'
-        Invoke-4twBuildRunner {
-            Invoke-4twLive $wslPath @('-d', $Distro, '-u', 'root', '--cd', $repoWsl,
-                '--', 'bash', 'build/run-wsl.sh', 'all')
-        } | Out-Null
+        $nativeProgress = [pscustomobject]@{ Stage = $null; Watch = $null }
+        $outputAction = {
+            param([string]$Line, [bool]$IsError)
+            $plain = Remove-4twWslFormatting $Line
+            if ($plain -match '^\[(?<Number>\d+)/(?<Total>\d+)\]\s+') {
+                $number = [int]$Matches.Number
+                $stage = Get-4twStageDefinition $number
+                if ($null -ne $stage -and [int]$Matches.Total -eq $BuildStageCount) {
+                    if ($null -ne $nativeProgress.Stage) {
+                        Write-4twStageComplete $nativeProgress.Stage $nativeProgress.Watch
+                    }
+                    $nativeProgress.Stage = $stage
+                    $nativeProgress.Watch = Write-4twStageHeader $stage
+                    return
+                }
+            }
+            if ($IsError) { Write-Host $Line -ForegroundColor DarkYellow }
+            else { Write-Host $Line }
+        }.GetNewClosure()
+        $heartbeatAction = {
+            param([string]$Activity, [TimeSpan]$ProcessElapsed)
+            if ($null -ne $nativeProgress.Stage -and $null -ne $nativeProgress.Watch) {
+                $name = $nativeProgress.Stage.Title
+                $elapsed = $nativeProgress.Watch.Elapsed
+            } else {
+                $name = 'the Release workflow'
+                $elapsed = $ProcessElapsed
+            }
+            Write-Host ("Still working on {0}... {1} elapsed" -f
+                $name, (Format-4twElapsed $elapsed)) -ForegroundColor DarkCyan
+        }.GetNewClosure()
+        $nativeResult = Invoke-4twMonitoredProcess -FilePath $wslPath -Arguments @(
+            '-d', $Distro, '-u', 'root', '--cd', $repoWsl,
+            '--', 'bash', 'build/run-wsl.sh', 'all'
+        ) -Activity 'the Release workflow' -HeartbeatSeconds 25 `
+            -OutputAction $outputAction -HeartbeatAction $heartbeatAction
+        if ($nativeResult.ExitCode -ne 0) {
+            $failedStage = if ($null -ne $nativeProgress.Stage) { $nativeProgress.Stage } else { $BuildStages[0] }
+            Set-4twStageFailure $failedStage $nativeResult.ExitCode `
+                (Join-Path $RepositoryRoot ('artifacts\' + $failedStage.Log))
+            throw "The $($failedStage.Title) stage failed."
+        }
+        if ($null -ne $nativeProgress.Stage) {
+            Write-4twStageComplete $nativeProgress.Stage $nativeProgress.Watch
+        }
     } else {
-        Write-Host 'The first four stages already have a verified IMG matching the current runtime source.'
+        foreach ($stage in $BuildStages | Where-Object Number -le 4) {
+            $stageWatch = Write-4twStageHeader $stage -Reused
+            Write-4twStageComplete $stage $stageWatch -Reused
+        }
     }
 
     $releaseStatus = Invoke-4twCapture $wslPath @('-d', $Distro, '-u', 'root', '--cd', $repoWsl,
         '--', 'bash', 'build/run-wsl.sh', 'release-status')
     if ($releaseStatus.ExitCode -eq 10) {
-        Write-Host '[5/6] Compressing release with Zstandard' -ForegroundColor Green
-        Write-Host 'Compressing 4TW-OS for distribution...'
-        Write-Host 'This may take several minutes.'
+        $stage = Get-4twStageDefinition 5
+        $stageWatch = Write-4twStageHeader $stage
         Save-4twState 'release-compression'
-        if ((Invoke-4twLive $wslPath @('-d', $Distro, '-u', 'root', '--cd', $repoWsl,
-            '--', 'bash', 'build/run-wsl.sh', 'release')) -ne 0) {
+        $releaseHeartbeat = {
+            param([string]$Activity, [TimeSpan]$Elapsed)
+            Write-Host ("Still working on {0}... {1} elapsed" -f
+                $Activity, (Format-4twElapsed $stageWatch.Elapsed)) -ForegroundColor DarkCyan
+        }.GetNewClosure()
+        $releaseResult = Invoke-4twMonitoredProcess -FilePath $wslPath -Arguments @(
+            '-d', $Distro, '-u', 'root', '--cd', $repoWsl,
+            '--', 'bash', 'build/run-wsl.sh', 'release'
+        ) -Activity $stage.Title -HeartbeatSeconds 25 -HeartbeatAction $releaseHeartbeat
+        if ($releaseResult.ExitCode -ne 0) {
+            Set-4twStageFailure $stage $releaseResult.ExitCode `
+                (Join-Path $RepositoryRoot 'artifacts\compress-release.log')
             throw 'Release compression failed. The verified raw IMG and cache were preserved; rerun this launcher to resume.'
         }
+        Write-4twStageComplete $stage $stageWatch
     } elseif ($releaseStatus.ExitCode -eq 0) {
         if ($buildStatus.ExitCode -eq 0) {
-            Write-Host '[5/6] Existing compressed release verified; compression is being reused.' -ForegroundColor Green
+            $stage = Get-4twStageDefinition 5
+            $stageWatch = Write-4twStageHeader $stage -Reused
+            Write-4twStageComplete $stage $stageWatch -Reused
         }
     } elseif ($releaseStatus.ExitCode -eq 3) {
+        $stage = Get-4twStageDefinition 5
+        Set-4twStageFailure $stage $releaseStatus.ExitCode `
+            (Join-Path $RepositoryRoot 'artifacts\compress-release.log')
         throw 'GitHub Release size check failed: the compressed artifact is not below 2 GiB.'
     } else {
+        $stage = Get-4twStageDefinition 5
+        Set-4twStageFailure $stage $releaseStatus.ExitCode `
+            (Join-Path $RepositoryRoot 'artifacts\compress-release.log')
         throw 'The compressed Release status could not be validated.'
     }
 
@@ -389,10 +591,16 @@ try {
         $releaseWindows = Get-4twPathFromWslOutput $releasePath.Text Windows
         $checksumWindows = Get-4twPathFromWslOutput $checksumPath.Text Windows
     } catch { throw 'Could not isolate the verified compressed Windows paths from WSL diagnostics.' }
-    Write-Host '[6/6] Verifying and exporting the compressed release' -ForegroundColor Green
-    Write-Host 'Copying the compressed release to Windows once, then hashing the Windows copy...'
+    $stage = Get-4twStageDefinition 6
+    $stageWatch = Write-4twStageHeader $stage
     Save-4twState 'release-export'
-    $export = Export-4twVerifiedRelease $releaseWindows $checksumWindows $outputDirectory
+    try {
+        $export = Export-4twVerifiedRelease $releaseWindows $checksumWindows $outputDirectory -ShowProgress
+    } catch {
+        Set-4twStageFailure $stage 1 (Join-Path $RepositoryRoot 'artifacts\RELEASE.txt')
+        throw
+    }
+    Write-4twStageComplete $stage $stageWatch
     Set-4twProvenanceFields $ProvenancePath @{
         output_directory = $outputDirectory
         release_file = $export.Release
@@ -400,6 +608,8 @@ try {
     } | Out-Null
     if (Test-Path -LiteralPath $StatePath) { Remove-Item -LiteralPath $StatePath -Force }
 
+    $TotalBuildWatch.Stop()
+    Set-4twConsoleTitle 'COMPLETE'
     Write-4twBanner @(
         '             4TW-OS BUILD COMPLETE',
         '',
@@ -413,7 +623,10 @@ try {
         'SHA-256:',
         $export.Hash,
         '',
+        ("Total build time: {0}" -f (Format-4twElapsed $TotalBuildWatch.Elapsed)),
+        '',
         'The release file has been verified after copying to Windows.',
+        'Ready to flash with Rufus.',
         '',
         'FOR NORMAL USERS:',
         'Use Rufus 4.7 or newer.',
@@ -434,12 +647,33 @@ try {
     }
     exit 0
 } catch {
+    if ($TotalBuildWatch.IsRunning) { $TotalBuildWatch.Stop() }
+    Set-4twConsoleTitle 'STOPPED'
     Write-Host ''
+    Write-Host '============================================================' -ForegroundColor Red
     Write-Host '4TW-OS BUILD STOPPED' -ForegroundColor Red
-    Write-Host $_.Exception.Message -ForegroundColor Red
+    Write-Host '============================================================' -ForegroundColor Red
+    if ($null -ne $FailureContext) {
+        Write-Host ''
+        Write-Host 'Stage:'
+        Write-Host $FailureContext.Stage -ForegroundColor Red
+        Write-Host ''
+        Write-Host 'Exit code:'
+        Write-Host $FailureContext.ExitCode -ForegroundColor Red
+        Write-Host ''
+        Write-Host 'Log:'
+        Write-Host $FailureContext.Log
+    } else {
+        Write-Host ''
+        Write-Host $_.Exception.Message -ForegroundColor Red
+        Write-Host ''
+        Write-Host "Logs: $PSScriptRoot\artifacts"
+    }
     Write-Host ''
-    Write-Host "Logs are retained under: $PSScriptRoot\artifacts"
+    Write-Host 'Your package cache and completed earlier stages have been kept.'
     Write-Host 'After correcting the reported problem, run BUILD-4TW-OS.cmd again.'
+    Write-Host 'The Release workflow is resumable.'
+    Write-Host '============================================================' -ForegroundColor Red
     if (-not $LaunchedFromCmd) { Wait-4twUser }
     exit 1
 }

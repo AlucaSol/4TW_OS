@@ -110,7 +110,7 @@ fi
 rm -f -- "$RELEASE_PARTIAL"
 echo 'Compressing 4TW-OS for distribution...'
 echo 'This may take several minutes.'
-if ! zstd -T0 -10 --force "$IMAGE" -o "$RELEASE_PARTIAL"; then
+if ! zstd -T0 -10 --force --progress "$IMAGE" -o "$RELEASE_PARTIAL"; then
     echo 'Release compression failed. The verified raw IMG, logs and package cache were preserved.' >&2
     exit 1
 fi

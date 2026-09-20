@@ -87,6 +87,16 @@ class SitePolicy(unittest.TestCase):
                 "https://example.com/", "auto", (), template, destination))
             self.assertEqual(destination.stat().st_mtime_ns, before)
 
+    def test_wifi_setup_policy_allows_only_the_loopback_form(self):
+        policy = appliance.render_wifi_setup_firefox_policy(BASE)["policies"]
+        self.assertEqual(policy["WebsiteFilter"], {
+            "Block": ["<all_urls>"],
+            "Exceptions": ["http://127.0.0.1:48771/*"],
+        })
+        self.assertFalse(policy["Preferences"]["browser.formfill.enable"]["Value"])
+        self.assertFalse(policy["Preferences"]["signon.rememberSignons"]["Value"])
+        self.assertNotIn("4thewords.com", json.dumps(policy))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

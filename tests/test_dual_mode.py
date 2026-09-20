@@ -22,8 +22,9 @@ def check(condition, message):
 
 check(appliance.boot_mode("quiet 4tw.mode=online") == "online", "Online kernel mode accepted")
 check(appliance.boot_mode("quiet 4tw.mode=offline") == "offline", "Offline kernel mode accepted")
+check(appliance.boot_mode("quiet 4tw.mode=wifi-setup") == "wifi-setup", "Wi-Fi Setup kernel mode accepted")
 for malformed in ("", "4tw.mode=other", "4tw.mode=offline 4tw.mode=offline",
-                  "4tw.mode=offline 4tw.mode=online"):
+                  "4tw.mode=offline 4tw.mode=online", "4tw.mode=wifi-setup 4tw.mode=online"):
     check(appliance.boot_mode(malformed) == "online", "malformed/ambiguous mode safely falls back Online")
 
 
@@ -86,20 +87,22 @@ with tempfile.TemporaryDirectory() as folder:
 
 refresh = runpy.run_path(str(project / "rootfs-overlay/usr/local/sbin/4tw-refresh-boot"))
 grub = refresh["render_grub"]("1111-2222", "vmlinuz-test-generic", "initrd.img-test-generic", "test-password")
-check(grub.count("menuentry ") == 2 and 'menuentry "4TW Online" --id online' in grub and
-      'menuentry "Offline Typewriter" --id offline' in grub, "GRUB has exactly two manual appliance choices")
+check(grub.count("menuentry ") == 3 and 'menuentry "4TW Online" --id online' in grub and
+      'menuentry "Offline Typewriter" --id offline' in grub and
+      'menuentry "Wi-Fi Setup" --id wifi-setup' in grub, "GRUB has exactly three manual appliance choices")
 check('set default_mode="online"' in grub and 'set default="offline"' in grub and
       'set default="online"' in grub and 'set timeout=5' in grub and 'set timeout_style=menu' in grub,
       "GRUB defaults safely Online, validates Offline, and retains a visible five-second menu")
 check(grub.index('source "($twconfig)/4tw-boot.cfg"') < grub.index('set timeout=5'),
       "GRUB reads CONFIG before applying the fixed countdown")
-check(grub.count("4tw.mode=online") == 1 and grub.count("4tw.mode=offline") == 1,
+check(grub.count("4tw.mode=online") == 1 and grub.count("4tw.mode=offline") == 1 and
+      grub.count("4tw.mode=wifi-setup") == 1,
       "each boot choice passes exactly one correct kernel mode")
 if shutil.which("grub-script-check"):
     with tempfile.NamedTemporaryFile("w", encoding="utf-8") as handle:
         handle.write(grub)
         handle.flush()
         subprocess.run(["grub-script-check", handle.name], check=True)
-    print("PASS: generated dual-mode GRUB syntax accepted")
+    print("PASS: generated three-mode GRUB syntax accepted")
 
-print("Dual-mode helper tests passed.")
+print("Three-mode helper tests passed.")

@@ -50,6 +50,22 @@ repository and double-click the CMD file.
     checksum, and only then publishes the final `.img.zst` name. The raw IMG
     remains inside native WSL.
 
+## Progress shown in the Windows window
+
+Each of the six major stages starts with a prominent numbered heading, a short
+plain-language description and a stage timer. When a command produces no real
+output for 25 seconds, the launcher prints a `Still working...` heartbeat with
+the stage elapsed time. Any real stdout or stderr is shown immediately and
+resets the quiet timer; the monitor starts the WSL command once and reports its
+actual exit code. The console title also follows the current stage.
+
+Package preparation, rootfs configuration, IMG creation and IMG verification
+use elapsed-time heartbeats because those tools do not expose one trustworthy
+overall percentage. Zstandard is invoked with its own measured progress mode.
+The Windows export and SHA-256 pass show percentages derived from bytes read or
+copied. Every completed stage prints an `[OK]` line and elapsed time, while the
+completion screen includes total launcher time and waits for acknowledgement.
+
 The persistent APT download cache and reusable rootfs remain in the resolved
 native WSL build directory. Rerunning the launcher does not wipe them. The
 package stage still authenticates Ubuntu/Mozilla repositories, indexes and
@@ -93,8 +109,12 @@ beside the launcher. A matching verified output is reused without another
 compressed-file copy. When a different verified build replaces it, the former
 Windows output is moved to `previous\`; at most one previous release is retained. The
 Linux orchestrator applies the same bounded policy to previously verified
-native output. It refuses to move or overwrite an IMG that lacks verification
-evidence.
+native output. It refuses to overwrite an IMG that lacks verification evidence.
+If that specific conflict is found, the interactive Windows launcher offers to
+archive it under `artifacts/previous/`, delete only that IMG and its associated
+4TW-OS release files after an explicit `DELETE` confirmation, or cancel. The
+archive name includes a UTC timestamp. Non-interactive runs stop with an
+actionable message instead of making a destructive choice.
 
 The public checksum is SHA-256 over the actual `.img.zst` download. Native WSL
 first verifies the raw and compressed artifacts, then Windows copies the
@@ -125,6 +145,14 @@ the reported issue and normally rerun `BUILD-4TW-OS.cmd`; it never opens an
 interactive troubleshooting shell. Compression failure preserves the verified
 raw IMG. An otherwise valid compressed file at or above GitHub's 2 GiB
 per-file limit is retained for diagnosis but is not exported as Release-ready.
+Major native stage start, success and failure transitions are UTC-timestamped
+in the corresponding stage log.
+
+The progress monitor has focused mock coverage in
+`tests/test-windows-progress.ps1`: a ten-second quiet command, continuous
+output, success, a nonzero exit, a compression-like quiet interval, byte-based
+copy/hash progress and the existing-IMG choices. These tests do not construct
+an IMG.
 
 Some WSL installations print unrelated Windows-PATH translation diagnostics
 while successfully returning a Linux or Windows path. The launcher validates

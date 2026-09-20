@@ -1,0 +1,9 @@
+#!/usr/bin/python3 -I
+"""Run the fixed-purpose battery monitor with no user input."""
+import sys
+sys.path.insert(0, "/usr/local/lib/4tw")
+from battery_monitor import run_monitor
+
+if len(sys.argv) != 1:
+    raise SystemExit(2)
+run_monitor()

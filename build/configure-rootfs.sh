@@ -40,7 +40,8 @@ inroot gpasswd -a kiosk video
 inroot gpasswd -a kiosk render
 inroot systemctl set-default multi-user.target
 inroot systemctl enable chrony.service getty@tty1.service 4tw-configure.service \
-    4tw-backlight.service 4tw-power-setup.service
+    4tw-backlight.service 4tw-power-setup.service 4tw-battery-monitor.service \
+    4tw-wifi-setup.service
 inroot systemctl disable NetworkManager.service
 inroot systemctl mask NetworkManager-wait-online.service systemd-networkd-wait-online.service \
     systemd-networkd.service systemd-networkd.socket systemd-resolved.service \
@@ -62,10 +63,15 @@ done
 inroot visudo -cf /etc/sudoers
 inroot python3 -m py_compile /usr/local/lib/4tw/appliance.py /usr/local/lib/4tw/rtc_clock.py \
     /usr/local/lib/4tw/timezone_provider.py /usr/local/lib/4tw/browser_session.py \
+    /usr/local/lib/4tw/battery_monitor.py /usr/local/lib/4tw/wifi_setup.py \
     /usr/local/bin/4tw-keyboard-brightness /usr/local/sbin/4tw-keyboard-backlight \
     /usr/local/libexec/4tw-browser /usr/local/libexec/4tw-online \
-    /usr/local/libexec/4tw-return-home /usr/local/libexec/4tw-typewriter
+    /usr/local/libexec/4tw-return-home /usr/local/libexec/4tw-typewriter \
+    /usr/local/libexec/4tw-battery-monitor /usr/local/libexec/4tw-wifi-setup-server \
+    /usr/local/libexec/4tw-wifi-setup-browser
 python3 "$PROJECT/tests/test_helpers.py"
+python3 "$PROJECT/tests/test_battery_monitor.py"
+python3 "$PROJECT/tests/test_wifi_setup.py"
 python3 "$PROJECT/tests/test_site_policy.py"
 python3 "$PROJECT/tests/test_browser_session.py"
 python3 "$PROJECT/tests/test_timezone.py"
@@ -77,7 +83,7 @@ python3 "$PROJECT/tests/test_cleanup_native.py"
 python3 "$PROJECT/tests/check-rootfs.py" "$ROOTFS" "$PROJECT"
 python3 "$PROJECT/tests/check-rtc-policy.py" "$ROOTFS"
 install -d -m 700 -o 1000 -g 1000 "$ROOTFS/run/4tw-sway-test"
-for config in sway.conf sway-online.conf sway-offline.conf; do
+for config in sway.conf sway-online.conf sway-offline.conf sway-wifi-setup.conf; do
     inroot runuser -u kiosk -- env XDG_RUNTIME_DIR=/run/4tw-sway-test WLR_BACKENDS=headless WLR_RENDERER=pixman \
         sway --validate --config "/etc/4tw/$config"
 done

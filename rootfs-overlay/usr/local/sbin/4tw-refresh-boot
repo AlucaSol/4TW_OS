@@ -13,7 +13,7 @@ import sys
 
 
 def render_grub(root_uuid, kernel, initrd, password):
-    """Create a two-entry appliance menu with a CONFIG-controlled default."""
+    """Create a three-entry appliance menu with a two-value persistent default."""
     return (
         'set default_mode="online"\n'
         'search --no-floppy --label --set=twconfig 4TW-CONFIG\n'
@@ -37,6 +37,11 @@ def render_grub(root_uuid, kernel, initrd, password):
         'menuentry "Offline Typewriter" --id offline --unrestricted {\n'
         f'    search --no-floppy --fs-uuid --set=root {root_uuid}\n'
         f'    linux /boot/{kernel} root=UUID={root_uuid} ro quiet splash panic=10 4tw.mode=offline\n'
+        f'    initrd /boot/{initrd}\n'
+        '}\n'
+        'menuentry "Wi-Fi Setup" --id wifi-setup --unrestricted {\n'
+        f'    search --no-floppy --fs-uuid --set=root {root_uuid}\n'
+        f'    linux /boot/{kernel} root=UUID={root_uuid} ro quiet splash panic=10 4tw.mode=wifi-setup\n'
         f'    initrd /boot/{initrd}\n'
         '}\n'
     )
@@ -85,7 +90,7 @@ def main():
     derived = hashlib.pbkdf2_hmac("sha512", os.urandom(64), salt, 10000)
     password = "grub.pbkdf2.sha512.10000." + salt.hex().upper() + "." + derived.hex().upper()
     (grubdir / "grub.cfg").write_text(render_grub(root_uuid, kernel, initrd, password))
-    print("Refreshed signed removable EFI chain and dual-mode GRUB menu; no NVRAM changes.")
+    print("Refreshed signed removable EFI chain and three-mode GRUB menu; no NVRAM changes.")
 
 
 if __name__ == "__main__":
