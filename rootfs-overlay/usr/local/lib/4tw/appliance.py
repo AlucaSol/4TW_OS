@@ -32,7 +32,6 @@ WRITING_ROOT = Path("/writing")
 NETWORK_CONNECTION = Path("/run/NetworkManager/system-connections/4tw-wifi.nmconnection")
 NETWORK_UUID = "2d5b597a-e4aa-4499-8b09-7ba9ec67508d"
 NETWORK_TEST_UUID = "90e8b6d0-286e-4e2c-a725-95f5af6d9357"
-WIFI_SETUP_URL = "http://127.0.0.1:48771/"
 UTC_ZONE = "Etc/UTC"
 SYS_POWER = Path("/sys/class/power_supply")
 SYS_BACKLIGHT = Path("/sys/class/backlight")
@@ -414,18 +413,40 @@ def power_diagnostics():
     return "\n".join(lines)
 
 
+def _console_notify(body, tty_path=Path("/dev/tty1")):
+    """Display fixed appliance text when Wi-Fi Setup has no graphical daemon."""
+    safe = "".join(character if character in "\n\t" or 32 <= ord(character) < 127 else "?"
+                   for character in str(body))
+    try:
+        with tty_path.open("a", encoding="utf-8") as console:
+            console.write("\n\n================ 4TW-OS ================\n")
+            console.write(safe + "\n")
+            console.write("=========================================\n")
+            console.flush()
+        return True
+    except OSError:
+        return False
+
+
 def notify(body, expire_ms=5000):
     if not isinstance(expire_ms, int) or not 1000 <= expire_ms <= 30000:
         raise ValueError("Invalid notification timeout")
+    try:
+        if APPLIANCE_MODE.read_text(encoding="ascii").strip() == "wifi-setup":
+            return _console_notify(body)
+    except OSError:
+        pass
     try:
         result = subprocess.run([
             "/usr/bin/notify-send", "--app-name=4TW-OS", f"--expire-time={expire_ms}",
             "--hint=string:x-canonical-private-synchronous:4tw-status",
             "--", "4TW-OS", body,
         ], check=False, timeout=5)
-        return result.returncode == 0
+        if result.returncode == 0:
+            return True
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        pass
+    return _console_notify(body)
 
 
 def backlight_target(current, maximum, action):
@@ -650,23 +671,6 @@ def render_firefox_policy(base_policy, start_url, site_lock="auto", extra_domain
     return policy
 
 
-def render_wifi_setup_firefox_policy(base_policy):
-    """Create a setup-only policy which permits exactly the loopback form."""
-    policy = json.loads(json.dumps(base_policy))
-    policies = policy.get("policies")
-    if not isinstance(policies, dict) or not isinstance(policies.get("Preferences"), dict):
-        raise ValueError("Invalid Firefox base policy")
-    policies["WebsiteFilter"] = {
-        "Block": ["<all_urls>"],
-        "Exceptions": [WIFI_SETUP_URL + "*"],
-    }
-    policies["Preferences"].update({
-        "browser.formfill.enable": {"Value": False, "Status": "locked"},
-        "signon.rememberSignons": {"Value": False, "Status": "locked"},
-    })
-    return policy
-
-
 def _write_firefox_policy_object(policy, destination):
     content = json.dumps(policy, indent=2) + "\n"
     try:
@@ -702,11 +706,6 @@ def write_firefox_policy(start_url, site_lock="auto", extra_domains=(),
     base = json.loads(template_path.read_text(encoding="utf-8"))
     return _write_firefox_policy_object(
         render_firefox_policy(base, start_url, site_lock, extra_domains), destination)
-
-
-def write_wifi_setup_firefox_policy(template_path=FIREFOX_POLICY_TEMPLATE, destination=FIREFOX_POLICY):
-    base = json.loads(template_path.read_text(encoding="utf-8"))
-    return _write_firefox_policy_object(render_wifi_setup_firefox_policy(base), destination)
 
 
 def read_validated_start_url(path=START_URL):
@@ -1044,6 +1043,11 @@ def parse_config(text, zoneinfo_root=ZONEINFO):
                            tuple(extra_domains), tuple(diagnostics))
 
 
+def load_appliance_config(path=Path("/config/4tw.cfg"), zoneinfo_root=ZONEINFO):
+    with path.open(encoding="utf-8-sig") as handle:
+        return parse_config(handle.read(16385), zoneinfo_root)
+
+
 def nm_keyfile(ssid, psk, *, candidate=False):
     # NetworkManager/GLib keyfile escaping; SSID is an explicit byte array.
     escaped = psk.replace("\\", "\\\\").replace(" ", "\\s")
@@ -1061,6 +1065,32 @@ def nm_keyfile(ssid, psk, *, candidate=False):
     )
 
 
+def enter_online(config, runner=subprocess.run, connection_path=NETWORK_CONNECTION,
+                 mode_path=APPLIANCE_MODE, status_path=WIFI_STATUS):
+    """Use the one canonical Online network path, including same-boot handoff."""
+    _write_runtime(status_path, "failed")
+    connected = False
+    if config.ssid:
+        connection_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(connection_path, flags, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(nm_keyfile(config.ssid, config.psk))
+            handle.flush()
+        connected = _start_network(runner) and connect_wifi(connection_path, runner)
+        _write_runtime(status_path, "connected" if connected else "failed")
+        if not connected:
+            print("4TW-OS: Wi-Fi did not connect; the fixed Online prompt will offer choices.", flush=True)
+        elif config.timezone == "auto":
+            _schedule_timezone(runner)
+    else:
+        print("4TW-OS: Wi-Fi credentials are not configured.", flush=True)
+    # Change mode last so the text console remains the notification target
+    # throughout the handoff and getty launches the canonical Online session.
+    _write_runtime(mode_path, "online")
+    return connected
+
+
 def configure_runtime():
     runtime = Path("/run/4tw")
     runtime.mkdir(mode=0o755, exist_ok=True)
@@ -1071,19 +1101,16 @@ def configure_runtime():
     _write_runtime(APPLIANCE_MODE, mode)
     config = ApplianceConfig()
     try:
-        with Path("/config/4tw.cfg").open(encoding="utf-8-sig") as handle:
-            text = handle.read(16385)
-        config = parse_config(text)
+        config = load_appliance_config()
     except (OSError, ValueError, UnicodeError):
         # Never print the input or a decoder exception containing credentials.
         print("4TW-OS: configuration unavailable or invalid; using safe defaults.", flush=True)
     for diagnostic in config.diagnostics:
         print("4TW-OS: " + diagnostic + ".", flush=True)
     try:
-        if mode == "wifi-setup":
-            write_wifi_setup_firefox_policy()
-        else:
-            write_firefox_policy(config.start_url, config.site_lock, config.allowed_extra_domains)
+        # Wi-Fi Setup is a pre-graphical console. Prepare the ordinary Online
+        # policy now so a same-boot handoff uses the canonical Firefox path.
+        write_firefox_policy(config.start_url, config.site_lock, config.allowed_extra_domains)
     except (OSError, ValueError, json.JSONDecodeError):
         # The build installs a safe default policy. Keep boot moving if an
         # unexpected filesystem error prevents the runtime refresh.
@@ -1117,18 +1144,4 @@ def configure_runtime():
             _run_fixed(["/usr/bin/nmcli", "radio", "wifi", "on"], timeout=5)
         return
 
-    _write_runtime(WIFI_STATUS, "failed")
-    if not config.ssid:
-        print("4TW-OS: Wi-Fi credentials are not configured.", flush=True)
-    else:
-        NETWORK_CONNECTION.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(NETWORK_CONNECTION, flags, 0o600)
-        with os.fdopen(fd, "w") as handle:
-            handle.write(nm_keyfile(config.ssid, config.psk))
-        connected = _start_network() and connect_wifi()
-        _write_runtime(WIFI_STATUS, "connected" if connected else "failed")
-        if not connected:
-            print("4TW-OS: Wi-Fi did not connect; the fixed session prompt will offer choices.", flush=True)
-        elif config.timezone == "auto":
-            _schedule_timezone()
+    enter_online(config)

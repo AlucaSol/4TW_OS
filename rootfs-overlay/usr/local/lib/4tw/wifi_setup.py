@@ -1,28 +1,21 @@
-"""Loopback-only Wi-Fi setup UI, temporary connection test, and config editor."""
+"""Fixed-purpose text Wi-Fi setup, runtime connection test and config editor."""
 import base64
 import binascii
 from dataclasses import dataclass
+import getpass
 import hashlib
-import html
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 from pathlib import Path
 import re
-import secrets
 import subprocess
-import threading
 import time
-from urllib.parse import parse_qs
 
-from appliance import NETWORK_TEST_UUID, nm_keyfile
+from appliance import (NETWORK_TEST_UUID, enter_offline, enter_online,
+                       load_appliance_config, nm_keyfile)
 
-SETUP_HOST = "127.0.0.1"
-SETUP_PORT = 48771
 CONFIG_PATH = Path("/config/4tw.cfg")
 CANDIDATE_PATH = Path("/run/NetworkManager/system-connections/4tw-wifi-test.nmconnection")
-ACTION_PATH = Path("/run/4tw/wifi-setup-action")
 TEST_TIMEOUT = 18
-MAX_REQUEST_BYTES = 4096
 
 
 @dataclass(frozen=True)
@@ -72,7 +65,10 @@ def _wifi_values(text):
 
 def read_saved_credentials(path=CONFIG_PATH):
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        with path.open("r", encoding="utf-8-sig") as handle:
+            text = handle.read(16385)
+        if len(text.encode("utf-8")) > 16384:
+            return None
         ssid, psk = _wifi_values(text)
         ssid_text = ssid.decode("utf-8")
         if not ssid and not psk:
@@ -82,11 +78,11 @@ def read_saved_credentials(path=CONFIG_PATH):
         return None
 
 
-def resolve_candidate(ssid_text, entered_psk, saved):
-    if entered_psk == "" and saved is not None and ssid_text == saved.ssid_text:
-        entered_psk = saved.psk
+def resolve_candidate(ssid_text, entered_psk, retained=None):
+    if entered_psk == "" and retained is not None and ssid_text == retained.ssid_text:
+        entered_psk = retained.psk
     elif entered_psk == "":
-        raise ValueError("Enter the Wi-Fi password. A blank password only keeps the saved password for the current network.")
+        raise ValueError("Enter the Wi-Fi password. A blank password can only keep the password for the same network.")
     return validate_credentials(ssid_text, entered_psk)
 
 
@@ -96,11 +92,12 @@ def credential_fingerprint(credentials):
 
 def update_wifi_config(credentials, path=CONFIG_PATH, sync=os.sync):
     """Atomically replace only the two Wi-Fi values and preserve every other line."""
-    raw = path.read_bytes()
-    had_bom = raw.startswith(b"\xef\xbb\xbf")
-    text = raw.decode("utf-8-sig")
+    with path.open("rb") as handle:
+        raw = handle.read(16385)
     if len(raw) > 16384:
         raise ValueError("Configuration is too large")
+    had_bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig")
     newline = "\r\n" if "\r\n" in text else "\n"
     replacements = {
         "wifi_ssid_b64": base64.b64encode(credentials.ssid).decode("ascii"),
@@ -201,240 +198,217 @@ def test_wifi(credentials, runner=subprocess.run, candidate_path=CANDIDATE_PATH,
             if result.returncode != 0:
                 break
         if result is not None and result.returncode == 0:
-            return WifiTestResult(True, "success",
-                                  f'Wi-Fi connection successful. Connected to: {credentials.ssid_text}')
+            candidate_path.unlink()
+            return WifiTestResult(
+                True, "success",
+                f"Wi-Fi connection successful.\n\nNetwork: {credentials.ssid_text}\n\n"
+                "You can now save these settings and start Online mode.\n"
+                "Internet access may require additional sign-in on captive-portal networks.")
         diagnostic = ((result.stderr if result is not None else "") or "").lower()
         if "not found" in diagnostic or "no network" in diagnostic or "ssid" in diagnostic and "not" in diagnostic:
             code = "not-found"
-            message = "Network not found. Check the Wi-Fi name or whether the network is in range."
+            message = "Network not found.\n\nCheck the Wi-Fi name and ensure the network is in range."
         elif "secret" in diagnostic or "password" in diagnostic or "authentication" in diagnostic:
             code = "authentication"
-            message = "Authentication failed or could not be confirmed. Check the password."
+            message = "Unable to authenticate.\n\nCheck the password."
         else:
             code = "failed"
-            message = f'Unable to connect to "{credentials.ssid_text}". Check the name, password, and signal range.'
+            message = "Unable to connect.\n\nCheck the network name, password and signal."
         cleanup_candidate(runner, candidate_path)
         return WifiTestResult(False, code, message)
     except subprocess.TimeoutExpired:
         cleanup_candidate(runner, candidate_path)
-        return WifiTestResult(False, "timeout", "Connection test timed out. The network may be weak or unavailable.")
+        return WifiTestResult(False, "timeout", "Connection test timed out.")
     except OSError:
         cleanup_candidate(runner, candidate_path)
-        return WifiTestResult(False, "unavailable", "Wi-Fi unavailable. The wireless adapter may be unavailable.")
+        return WifiTestResult(False, "unavailable", "Wi-Fi unavailable.\n\nThe wireless adapter may be unavailable.")
 
 
 class SetupState:
     def __init__(self, config_path=CONFIG_PATH, tester=test_wifi, updater=update_wifi_config,
-                 cleanup=cleanup_candidate, system_action=None):
+                 cleanup=cleanup_candidate):
         self.config_path = config_path
         self.saved = read_saved_credentials(config_path)
-        self.form_ssid = self.saved.ssid_text if self.saved else ""
+        self.candidate = self.saved
         self.tester = tester
         self.updater = updater
         self.cleanup = cleanup
         self.tested_fingerprint = None
-        self.tested_credentials = None
         self.message = ""
-        self.message_kind = ""
-        self.pending = None
-        self.csrf = secrets.token_urlsafe(32)
-        self.system_action = system_action or schedule_system_action
 
-    def candidate(self, ssid, password):
-        if password == "" and self.tested_credentials is not None and ssid == self.tested_credentials.ssid_text:
-            return self.tested_credentials
-        return resolve_candidate(ssid, password, self.saved)
+    def set_candidate(self, ssid, entered_password):
+        retained = self.candidate if self.candidate is not None and ssid == self.candidate.ssid_text else self.saved
+        credentials = resolve_candidate(ssid, entered_password, retained)
+        self.candidate = credentials
+        if credential_fingerprint(credentials) != self.tested_fingerprint:
+            self.tested_fingerprint = None
+        self.message = ""
+        return credentials
 
-    def save(self, credentials):
-        self.updater(credentials, self.config_path)
-        self.saved = credentials
-        self.form_ssid = credentials.ssid_text
+    def test_current(self):
+        if self.candidate is None:
+            raise ValueError("Enter Wi-Fi settings first.")
+        result = self.tester(self.candidate)
+        self.tested_fingerprint = credential_fingerprint(self.candidate) if result.success else None
+        self.message = result.message
+        return result
+
+    def is_tested(self):
+        return (self.candidate is not None and self.tested_fingerprint ==
+                credential_fingerprint(self.candidate))
+
+    def save(self):
+        if self.candidate is None:
+            raise ValueError("Enter Wi-Fi settings first.")
+        self.updater(self.candidate, self.config_path)
+        self.saved = self.candidate
         self.cleanup()
+        self.message = "Wi-Fi settings saved."
 
 
-def schedule_system_action(action):
-    commands = {
-        "reboot": ["/usr/bin/systemctl", "reboot"],
-        "poweroff": ["/usr/local/sbin/4tw-poweroff"],
-    }
-    command = commands[action]
-    ACTION_PATH.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    ACTION_PATH.write_text(action + "\n", encoding="ascii")
-    ACTION_PATH.chmod(0o644)
-
-    def invoke():
-        time.sleep(1)
-        subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=False, timeout=15)
-    threading.Thread(target=invoke, daemon=True).start()
-
-
-def _page(state, *, confirmation=None):
-    if confirmation is not None:
-        token, action = confirmation
-        verb = "save and restart" if action == "restart" else "save"
-        return f"""<!doctype html><html><head><meta charset=utf-8><title>Confirm Wi-Fi settings</title>
-<style>body{{font:20px sans-serif;max-width:700px;margin:8vh auto;padding:2rem;background:#111;color:#eee}}button{{font-size:1em;padding:.7em;margin:.4em}}</style></head>
-<body><h1>Settings not tested</h1><p>These Wi-Fi settings have not been successfully tested.</p>
-<p>Save them anyway?</p><form method=post action=/action>
-<input type=hidden name=csrf value="{state.csrf}"><input type=hidden name=pending value="{token}">
-<button name=action value=confirm-save>Save Anyway</button><button name=action value=back>Go Back</button>
-</form><p>The selected action will {verb}.</p></body></html>"""
-    ssid = html.escape(state.form_ssid, quote=True)
-    message = html.escape(state.message)
-    status = "TESTED SUCCESSFULLY" if state.tested_fingerprint else "UNTESTED"
-    return f"""<!doctype html><html><head><meta charset=utf-8><title>4TW-OS Wi-Fi Setup</title>
-<style>body{{font:20px sans-serif;max-width:760px;margin:4vh auto;padding:2rem;background:#101418;color:#f5f5f5}}label{{display:block;margin-top:1em}}input{{box-sizing:border-box;width:100%;font-size:1em;padding:.6em}}button{{font-size:1em;padding:.7em;margin:.7em .4em 0 0}}.status{{font-weight:bold;color:#ffd65a}}.success{{color:#83e28b}}.error{{color:#ff9b9b}}</style></head>
-<body><h1>4TW-OS Wi-Fi Setup</h1><p>Enter Wi-Fi details, test them, then save when ready.</p>
-<form id=wifi method=post action=/action autocomplete=off><input type=hidden name=csrf value="{state.csrf}">
-<label>Wi-Fi name (SSID):<input id=ssid name=ssid maxlength=128 required value="{ssid}"></label>
-<label>Wi-Fi password:<input id=password name=password type=password maxlength=128 autocomplete=new-password placeholder="Leave blank to keep the current saved password"></label>
-<p id=test-status class=status>{status}</p><p class="{html.escape(state.message_kind)}">{message}</p>
-<button name=action value=test>Test Wi-Fi</button><button name=action value=save>Save Wi-Fi Settings</button>
-<button name=action value=restart>Save and Restart Online</button><button name=action value=shutdown formnovalidate>Shut Down</button>
-</form><script>const s=document.getElementById('test-status');for(const id of ['ssid','password']){{document.getElementById(id).addEventListener('input',()=>{{s.textContent='UNTESTED';s.className='status';}});}}</script>
-</body></html>"""
-
-
-class SetupHandler(BaseHTTPRequestHandler):
-    server_version = "4TW-WiFi-Setup"
-
-    def log_message(self, _format, *_arguments):
-        # Requests can contain credentials; never send HTTP details to logs.
-        return
-
-    def _headers(self, status=200, content_type="text/html; charset=utf-8", length=None):
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Pragma", "no-cache")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-        if length is not None:
-            self.send_header("Content-Length", str(length))
-        self.end_headers()
-
-    def _send(self, page, status=200):
-        body = page.encode("utf-8")
-        self._headers(status, length=len(body))
-        self.wfile.write(body)
-
-    def _valid_host(self):
-        return self.headers.get("Host", "") == f"{SETUP_HOST}:{SETUP_PORT}"
-
-    def do_GET(self):
-        if not self._valid_host():
-            self._send("Invalid request", 400)
-        elif self.path == "/healthz":
-            body = b"ok\n"
-            self._headers(200, "text/plain; charset=utf-8", len(body))
-            self.wfile.write(body)
-        elif self.path == "/":
-            self._send(_page(self.server.state))
-        else:
-            self._send("Not found", 404)
-
-    def do_POST(self):
-        state = self.server.state
-        if not self._valid_host() or self.path != "/action":
-            self._send("Invalid request", 400)
-            return
-        try:
-            length = int(self.headers.get("Content-Length", "-1"))
-        except ValueError:
-            length = -1
-        if not 0 <= length <= MAX_REQUEST_BYTES or not self.headers.get("Content-Type", "").startswith("application/x-www-form-urlencoded"):
-            self._send("Invalid request", 400)
-            return
-        try:
-            fields = parse_qs(self.rfile.read(length).decode("utf-8"), keep_blank_values=True,
-                              strict_parsing=True, max_num_fields=10)
-            single = {key: values[0] for key, values in fields.items() if len(values) == 1}
-        except (UnicodeError, ValueError):
-            self._send("Invalid request", 400)
-            return
-        if single.get("csrf") != state.csrf:
-            self._send("Invalid request", 403)
-            return
-        action = single.get("action", "")
-        if action == "shutdown":
-            state.cleanup()
-            state.system_action("poweroff")
-            self._send("<h1>Shutting down safely...</h1>")
-            return
-        if action == "back":
-            state.pending = None
-            self._send(_page(state))
-            return
-        if action == "confirm-save":
-            pending_id = single.get("pending", "")
-            if state.pending is None or pending_id != state.pending[0] or time.monotonic() > state.pending[3]:
-                self._send("Confirmation expired. Go back and try again.", 400)
-                return
-            _token, credentials, pending_action, _expiry = state.pending
-            state.pending = None
-            self._commit(state, credentials, pending_action)
-            return
-        if action not in {"test", "save", "restart"}:
-            self._send("Invalid request", 400)
-            return
-        try:
-            state.form_ssid = single.get("ssid", "")
-            credentials = state.candidate(single.get("ssid", ""), single.get("password", ""))
-        except ValueError as error:
-            state.tested_fingerprint = None
-            state.tested_credentials = None
-            state.message, state.message_kind = str(error), "error"
-            self._send(_page(state), 400)
-            return
-        fingerprint = credential_fingerprint(credentials)
-        if action == "test":
-            result = state.tester(credentials)
-            state.tested_fingerprint = fingerprint if result.success else None
-            state.tested_credentials = credentials if result.success else None
-            state.message, state.message_kind = result.message, "success" if result.success else "error"
-            self._send(_page(state))
-            return
-        if fingerprint != state.tested_fingerprint:
-            state.tested_fingerprint = None
-            state.tested_credentials = None
-            token = secrets.token_urlsafe(24)
-            state.pending = (token, credentials, action, time.monotonic() + 120)
-            self._send(_page(state, confirmation=(token, action)))
-            return
-        self._commit(state, credentials, action)
-
-    def _commit(self, state, credentials, action):
-        try:
-            state.save(credentials)
-        except (OSError, ValueError):
-            state.message, state.message_kind = "Wi-Fi settings could not be saved. The previous settings were kept.", "error"
-            self._send(_page(state), 500)
-            return
-        state.message, state.message_kind = "Wi-Fi settings saved.", "success"
-        if action == "restart":
-            state.system_action("reboot")
-            self._send("<h1>Wi-Fi settings saved</h1><p>Restarting to the normal boot menu...</p>")
-        else:
-            self._send(_page(state))
-
-
-class SetupServer(HTTPServer):
-    allow_reuse_address = False
-
-    def __init__(self, state, address=(SETUP_HOST, SETUP_PORT)):
-        if address[0] != SETUP_HOST:
-            raise ValueError("Wi-Fi Setup must bind only to IPv4 loopback")
-        self.state = state
-        super().__init__(address, SetupHandler)
-
-
-def serve():
-    state = SetupState()
-    server = SetupServer(state)
+def transition_online(config_path=CONFIG_PATH):
     try:
-        server.serve_forever(poll_interval=0.25)
+        config = load_appliance_config(config_path)
+    except (OSError, ValueError, UnicodeError):
+        return False
+    enter_online(config)
+    return True
+
+
+def transition_offline():
+    return enter_offline()
+
+
+def request_poweroff(runner=subprocess.run):
+    try:
+        runner(["/usr/local/sbin/4tw-poweroff"], stdin=subprocess.DEVNULL,
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+               check=False, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return True
+
+
+def _read(input_fn, prompt):
+    try:
+        return input_fn(prompt)
+    except (EOFError, KeyboardInterrupt):
+        return None
+
+
+def _edit_candidate(state, input_fn, password_fn, emit):
+    default = state.candidate.ssid_text if state.candidate is not None else ""
+    suffix = f" [{default}]" if default else ""
+    ssid = _read(input_fn, f"Wi-Fi network name (SSID){suffix}:\n> ")
+    if ssid is None:
+        return False
+    if ssid == "":
+        ssid = default
+    password_note = "Press Enter to keep the existing password." if (
+        state.candidate is not None and ssid == state.candidate.ssid_text) else "Password is not displayed."
+    try:
+        password = password_fn(f"Wi-Fi password ({password_note})\n> ")
+    except (EOFError, KeyboardInterrupt):
+        return False
+    try:
+        state.set_candidate(ssid, password)
+        state.message = "Settings entered. Choose Test Wi-Fi, Save, or Save and Start Online."
+        return True
+    except ValueError as error:
+        state.message = str(error)
+        emit(state.message)
+        return False
+
+
+def _confirm_untested(state, input_fn, emit):
+    if state.is_tested():
+        return True
+    emit("These Wi-Fi settings have not been successfully tested.")
+    answer = _read(input_fn, "Save anyway? [Y/N]\n> ")
+    return answer is not None and answer.strip().lower() == "y"
+
+
+def _cancel_menu(state, input_fn, emit, online_fn, offline_fn, poweroff_fn):
+    while True:
+        emit("\nCancel Wi-Fi Setup\n\n[O] Start Online with saved settings\n"
+             "[F] Start Offline Typewriter\n[R] Return to Wi-Fi Setup\n[P] Power Off")
+        choice = _read(input_fn, "> ")
+        choice = "p" if choice is None else choice.strip().lower()
+        if choice == "r":
+            return False
+        if choice == "o":
+            state.cleanup()
+            if online_fn():
+                return True
+            state.message = "Saved configuration is invalid. Return to setup and save valid settings."
+            emit(state.message)
+        elif choice == "f":
+            state.cleanup()
+            offline_fn()
+            return True
+        elif choice == "p":
+            state.cleanup()
+            poweroff_fn()
+            return True
+        else:
+            emit("Choose O, F, R or P.")
+
+
+def run_console(state=None, input_fn=input, password_fn=getpass.getpass, emit=print,
+                online_fn=transition_online, offline_fn=transition_offline,
+                poweroff_fn=request_poweroff):
+    """Run the bounded-choice TTY interface; no text is ever executed."""
+    state = state or SetupState()
+    try:
+        emit("\033[2J\033[H==================================================\n"
+             "               4TW-OS Wi-Fi Setup\n"
+             "==================================================")
+        if state.saved is not None:
+            emit("Saved Wi-Fi network: " + state.saved.ssid_text)
+            emit("The saved password is never displayed.")
+        while not _edit_candidate(state, input_fn, password_fn, emit):
+            if _cancel_menu(state, input_fn, emit, online_fn, offline_fn, poweroff_fn):
+                return
+        while True:
+            tested = "TESTED OK" if state.is_tested() else "UNTESTED"
+            emit("\n--------------------------------------------------")
+            emit("Network: " + state.candidate.ssid_text)
+            emit("Status: " + tested)
+            if state.message:
+                emit("\n" + state.message)
+            emit("\n[E] Enter/change Wi-Fi details\n[T] Test Wi-Fi\n"
+                 "[S] Save settings\n[O] Save and Start Online\n"
+                 "[C] Cancel\n[P] Power Off")
+            choice = _read(input_fn, "> ")
+            choice = "c" if choice is None else choice.strip().lower()
+            if choice == "e":
+                _edit_candidate(state, input_fn, password_fn, emit)
+            elif choice == "t":
+                try:
+                    state.test_current()
+                except ValueError as error:
+                    state.message = str(error)
+            elif choice in {"s", "o"}:
+                if not _confirm_untested(state, input_fn, emit):
+                    state.message = "Settings were not saved."
+                    continue
+                try:
+                    state.save()
+                except (OSError, ValueError):
+                    state.message = "Wi-Fi settings could not be saved. The previous settings were kept."
+                    continue
+                if choice == "o":
+                    if online_fn():
+                        return
+                    state.message = "Settings were saved, but Online mode could not start."
+            elif choice == "c":
+                if _cancel_menu(state, input_fn, emit, online_fn, offline_fn, poweroff_fn):
+                    return
+            elif choice == "p":
+                state.cleanup()
+                poweroff_fn()
+                return
+            else:
+                state.message = "Choose E, T, S, O, C or P."
     finally:
         state.cleanup()
-        server.server_close()

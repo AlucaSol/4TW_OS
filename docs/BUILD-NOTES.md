@@ -1,4 +1,4 @@
-# Build notes - 20 September 2026
+# Build notes - 21 September 2026
 
 ## Battery protection and Wi-Fi Setup (no IMG build)
 
@@ -18,21 +18,40 @@ monitor was therefore necessary. FocusWriter 1.9.0 retains its persistent
 five-minute emergency recovery cache, but exposes no verified timed save to the
 current file, so Ctrl+S and the 6% save warning remain important.
 
-GRUB now has a third manually selected `Wi-Fi Setup` entry. It starts a
-mode-gated root service bound only to `127.0.0.1:48771` and one ephemeral
-Firefox kiosk profile. A generated setup policy permits only that loopback
-form. Test Wi-Fi creates a mode-0600 NetworkManager keyfile in `/run`, supplies
-no password in process arguments or URLs, uses a fixed temporary UUID and an
-18-second total deadline, and never saves. Explicit Save Base64-encodes UTF-8
-values and atomically replaces only the two Wi-Fi keys while preserving every
-other config line. Untested/changed candidates require confirmation; Save and
-Restart performs a normal reboot to the ordinary menu. The Windows Base64
-method remains supported.
+GRUB retains its third manually selected `Wi-Fi Setup` entry. That mode now
+starts `/usr/local/libexec/4tw-wifi-setup-console` on tty1 before the kiosk
+autologin, so Sway, Firefox and FocusWriter do not start until setup has handed
+off to Online or Offline. The fixed-purpose Python console uses `getpass` for
+hidden password entry and provides Test, Save, Save and Start Online, Cancel
+and clean Power Off actions without a shell or command prompt.
+
+Test Wi-Fi creates a root-only mode-0600 NetworkManager keyfile at
+`/run/NetworkManager/system-connections/4tw-wifi-test.nmconnection`, loads it
+under a fixed temporary UUID, and gives NetworkManager 18 seconds to connect.
+The password is never placed in an argument, URL or diagnostic. The plaintext
+candidate file is removed immediately after loading on success and all
+temporary connection state is cleaned on failure, a new test or exit. Testing
+does not alter `4tw.cfg`.
+
+Explicit Save Base64-encodes the UTF-8 values and atomically replaces only
+`wifi_ssid_b64` and `wifi_psk_b64`, preserving comments, line endings and every
+unrelated/future key. Untested or edited candidates require confirmation.
+Save and Start Online flushes the configuration, removes test state, and calls
+the same `enter_online` path used by a normal Online boot; that path writes the
+normal RAM-only NetworkManager profile and changes the runtime mode to Online
+before tty1 autologin launches the ordinary Sway/Firefox kiosk in the same
+boot. Cancel offers Online, Offline, return to setup or clean poweroff. The
+Windows Base64 method remains supported.
+
+The retired localhost HTTP server, setup-browser launcher and setup-only Sway
+configuration are removed from both source and the configured rootfs. The
+normal Online Firefox policy and dynamic site lock were not broadened; they
+contain no setup localhost exception.
 
 The existing cached Ubuntu 26.04 `configure` stage was run and passed all
 source, rootfs, Sway, sudo, FocusWriter, Firefox/navigation and RTC checks. The
 configured runtime digest is
-`85f8948e513e4260b12a61f3e4306d6a4b91d7663bbfee8f52f8616a056150ac`.
+`5605a92a4c2bc4a6ef604db12c5222180caaa412523e0b12279d7d15ab317df6`.
 No package was added (installed-package size delta: 0 KiB), the package stage
 was not run, and no package was downloaded. The strict compressed-release
 limit in `build/release-size.sh` remains 2,147,483,648 bytes; the last built

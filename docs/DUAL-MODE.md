@@ -6,8 +6,8 @@ root filesystem. Its five-second boot menu always offers:
 - **4TW Online** — starts Wi-Fi and one Firefox kiosk at 4thewords.
 - **Offline Typewriter** — leaves Firefox closed, stops networking and network
   time, mounts `4TW-WRITING` at `/writing`, and opens one FocusWriter window.
-- **Wi-Fi Setup** — opens a local-only form for entering, testing and saving
-  Wi-Fi credentials. It does not provide general web browsing.
+- **Wi-Fi Setup** — opens a pre-graphical text screen for entering, testing and
+  saving Wi-Fi credentials. It provides neither a browser nor a shell.
 
 The menu defaults to Online. To change only the automatic choice, edit
 `4TW-CONFIG\4tw-boot.cfg` in Windows Notepad:
@@ -55,15 +55,17 @@ failed.
 Select **Wi-Fi Setup** at boot, type the network name and password, then select
 **Test Wi-Fi**. Testing uses a temporary NetworkManager profile and does not
 change the saved `4tw.cfg`. After a successful test, select **Save Wi-Fi
-Settings** or **Save and Restart Online**. Untested settings can still be saved
+Settings** or **Save and Start Online**. Untested settings can still be saved
 after an explicit confirmation, which allows setup for a network at another
 location. A blank password keeps the saved password only when the displayed
 SSID is unchanged.
 
-The form is served only at `http://127.0.0.1:48771/`. Its Firefox profile is
-temporary, stores no form history or passwords, and is separate from the Online
-profile. Association is the test criterion; Wi-Fi Setup does not open captive
-portal browsing. The manual Windows/Base64 method remains supported.
+The root-owned setup service uses `/dev/tty1` and completes before automatic
+kiosk login is allowed to start. Sway, Firefox, FocusWriter and Mako are not
+started during setup. The password is entered with Python's non-echoing console
+input and is never displayed. Association is the test criterion; Wi-Fi Setup
+does not open captive-portal browsing. The manual Windows/Base64 method remains
+supported.
 
 ## Windows access and safe removal
 
@@ -85,7 +87,7 @@ an unfamiliar Linux system or EFI partition.
    choices, select Offline, and confirm FocusWriter starts without rebooting.
 5. Select Wi-Fi Setup; test a wrong SSID, a wrong password and then valid
    credentials. Confirm testing alone does not change `4tw.cfg`, then save and
-   restart Online. Confirm the setup browser never leaves its local form.
+   start Online without rebooting. Confirm Firefox did not run before handoff.
 6. In Offline mode test Ctrl+Alt+B, Ctrl+Alt+Left/Right, Ctrl+Alt+Delete and the
    physical power button.
 

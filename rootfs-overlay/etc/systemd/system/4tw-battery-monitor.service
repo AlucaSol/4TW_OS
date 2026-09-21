@@ -1,10 +1,11 @@
 [Unit]
 Description=4TW-OS low-battery warnings and clean critical shutdown
-After=getty@tty1.service
+After=4tw-configure.service
 
 [Service]
 Type=simple
 User=kiosk
+SupplementaryGroups=tty
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 ExecStartPre=/usr/bin/sleep 5

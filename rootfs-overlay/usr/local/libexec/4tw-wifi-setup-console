@@ -1,9 +1,11 @@
 #!/usr/bin/python3 -I
-"""Run the root-owned loopback-only 4TW Wi-Fi setup service."""
+"""Run the fixed-purpose pre-graphical Wi-Fi setup console."""
 import sys
+
 sys.path.insert(0, "/usr/local/lib/4tw")
-from wifi_setup import serve
+from wifi_setup import run_console
 
 if len(sys.argv) != 1:
     raise SystemExit(2)
-serve()
+
+run_console()

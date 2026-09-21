@@ -8,6 +8,15 @@ rm -f "$WORK/configured.ok"
 trap unmount_chroot EXIT
 mount_chroot
 rsync -rt --chown=0:0 --chmod=D755,F644 "$PROJECT/rootfs-overlay/" "$ROOTFS/"
+# rsync intentionally does not use --delete; remove only the retired
+# Firefox/HTTP Wi-Fi Setup components from an already prepared rootfs.
+rm -f "$ROOTFS/etc/4tw/sway-wifi-setup.conf" \
+    "$ROOTFS/usr/local/libexec/4tw-wifi-setup-browser" \
+    "$ROOTFS/usr/local/libexec/4tw-wifi-setup-server"
+if [[ -d "$ROOTFS/usr/local/libexec/__pycache__" ]]; then
+    find "$ROOTFS/usr/local/libexec/__pycache__" -maxdepth 1 -type f \
+        \( -name '4tw-wifi-setup-browser*.pyc' -o -name '4tw-wifi-setup-server*.pyc' \) -delete
+fi
 # A deleted overlay file is not removed by rsync without --delete.  Absence of
 # adjtime avoids persisting either local-RTC or Linux RTC-maintenance state.
 rm -f "$ROOTFS/etc/adjtime"
@@ -67,8 +76,7 @@ inroot python3 -m py_compile /usr/local/lib/4tw/appliance.py /usr/local/lib/4tw/
     /usr/local/bin/4tw-keyboard-brightness /usr/local/sbin/4tw-keyboard-backlight \
     /usr/local/libexec/4tw-browser /usr/local/libexec/4tw-online \
     /usr/local/libexec/4tw-return-home /usr/local/libexec/4tw-typewriter \
-    /usr/local/libexec/4tw-battery-monitor /usr/local/libexec/4tw-wifi-setup-server \
-    /usr/local/libexec/4tw-wifi-setup-browser
+    /usr/local/libexec/4tw-battery-monitor /usr/local/libexec/4tw-wifi-setup-console
 python3 "$PROJECT/tests/test_helpers.py"
 python3 "$PROJECT/tests/test_battery_monitor.py"
 python3 "$PROJECT/tests/test_wifi_setup.py"
@@ -83,7 +91,7 @@ python3 "$PROJECT/tests/test_cleanup_native.py"
 python3 "$PROJECT/tests/check-rootfs.py" "$ROOTFS" "$PROJECT"
 python3 "$PROJECT/tests/check-rtc-policy.py" "$ROOTFS"
 install -d -m 700 -o 1000 -g 1000 "$ROOTFS/run/4tw-sway-test"
-for config in sway.conf sway-online.conf sway-offline.conf sway-wifi-setup.conf; do
+for config in sway.conf sway-online.conf sway-offline.conf; do
     inroot runuser -u kiosk -- env XDG_RUNTIME_DIR=/run/4tw-sway-test WLR_BACKENDS=headless WLR_RENDERER=pixman \
         sway --validate --config "/etc/4tw/$config"
 done

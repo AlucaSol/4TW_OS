@@ -26,6 +26,10 @@ Charging or Full resets the volatile warning cycle and never shuts down.
 Unknown, mixed, absent or unreadable state does not shut down. No warning state
 is written to the USB. A machine with no `BAT*` exits the monitor quietly.
 
+During Wi-Fi Setup the existing monitor writes its fixed warning text to
+`/dev/tty1`; it does not start Mako or another graphical component. Once Online
+or Offline starts, the same monitor resumes its normal Mako overlay path.
+
 The normal systemd shutdown gives Firefox and FocusWriter their ordinary close
 handling and unmounts filesystems; `4tw-poweroff` also calls `sync`. Firefox's
 persistent profile is not cleared. FocusWriter 1.9.0 keeps a persistent
@@ -45,52 +49,70 @@ Runtime paths:
 
 ## Wi-Fi Setup mode
 
-GRUB now offers `4TW Online`, `Offline Typewriter`, and `Wi-Fi Setup`, passing
-one fixed `4tw.mode=` value to the shared root filesystem. Only Online or
-Offline may be the persistent default; Wi-Fi Setup is manually selected.
+GRUB offers `4TW Online`, `Offline Typewriter`, and `Wi-Fi Setup`, passing one
+fixed `4tw.mode=` value to the shared root filesystem. Only Online or Offline
+may be the persistent default; Wi-Fi Setup is manually selected.
 
-Wi-Fi Setup starts NetworkManager and a fixed-purpose Python HTTP service at
-`http://127.0.0.1:48771/`. The service rejects a non-loopback bind. A separate
-Firefox kiosk profile is created under `/run/user/1000`, disables form/password
-remembering, and is removed on exit. Its generated Firefox policy blocks every
-destination except that exact loopback page. The persistent Online Firefox
-profile is not opened or changed.
+For `4tw.mode=wifi-setup`, the kernel and minimal systemd userspace start,
+`4tw-configure` starts NetworkManager, and a root-owned fixed-purpose Python
+program takes `/dev/tty1`. The setup service is ordered before `getty@tty1`, so
+automatic kiosk login cannot start Sway, Firefox or FocusWriter until setup
+finishes. Mako is also absent. The program uses only fixed menu choices and
+Python's non-echoing `getpass`; it exposes no command or shell prompt.
 
-**Test Wi-Fi** validates the current UTF-8 values, writes a root-only candidate
-keyfile under `/run/NetworkManager/system-connections`, and asks NetworkManager
-to load and activate its fixed UUID. The password is in neither the `nmcli`
-arguments nor a URL. The total attempt is bounded to 18 seconds. Each attempt
-removes stale candidate state first; failure removes it again. Success may
-remain active only for the rest of Setup mode and never changes `4tw.cfg`.
+**Test Wi-Fi** validates the current UTF-8 values, writes a mode-0600 root-only
+candidate keyfile under `/run/NetworkManager/system-connections`, and asks
+NetworkManager to load and activate its fixed UUID. The password is never an
+`nmcli` argument. The attempt is bounded to 18 seconds. Each attempt removes
+stale candidate state first; failure removes it again. After success, the
+plaintext transfer file is deleted immediately while the temporary in-memory
+NetworkManager profile may remain active until the next action. Testing never
+changes `4tw.cfg`.
 
 Saving is a separate explicit action. The editor Base64-encodes UTF-8 values,
 changes only `wifi_ssid_b64` and `wifi_psk_b64`, preserves comments and all
 other/future settings, fsyncs a same-filesystem temporary file, atomically
 replaces `4tw.cfg`, then flushes writes. Untested or changed values require a
-**Save Anyway** confirmation. Save and Restart uses a normal reboot to the
-ordinary menu and does not change `default_mode`. Shut Down never saves.
+**Save anyway** confirmation.
+
+**Save and Start Online** cleans the temporary connection, reads the newly
+saved configuration and calls `enter_online()` in `appliance.py`—the same
+canonical function used by normal Online boot. It creates the ordinary runtime
+NetworkManager profile, attempts connection, changes `/run/4tw/mode` to
+`online`, then returns. The waiting getty starts the normal kiosk login, Sway
+and the one canonical Firefox launcher without a reboot. If connection fails,
+the unchanged Online failure prompt appears.
+
+Cancel offers only Start Online with the previously saved settings, Start
+Offline Typewriter, Return to Setup, or Power Off. The latter uses the existing
+clean poweroff helper. Manual SSID entry remains available for hidden networks.
+Wi-Fi association is the test criterion; no captive-portal browser is added.
 
 Runtime paths:
 
 | Responsibility | Path |
 | --- | --- |
 | Third GRUB entry | `/usr/local/sbin/4tw-refresh-boot` |
-| Mode validation/configuration | `/usr/local/lib/4tw/appliance.py` |
-| Sway dispatch | `/usr/local/libexec/4tw-session` |
-| Setup Sway policy | `/etc/4tw/sway-wifi-setup.conf` |
-| Loopback UI, config editor and NM test | `/usr/local/lib/4tw/wifi_setup.py` |
-| Root service entry point | `/usr/local/libexec/4tw-wifi-setup-server` |
-| Mode-gated service | `/etc/systemd/system/4tw-wifi-setup.service` |
-| Ephemeral browser launcher | `/usr/local/libexec/4tw-wifi-setup-browser` |
+| Mode validation and canonical Online handoff | `/usr/local/lib/4tw/appliance.py` |
+| Console UI, config editor and NM test | `/usr/local/lib/4tw/wifi_setup.py` |
+| No-argument console entry point | `/usr/local/libexec/4tw-wifi-setup-console` |
+| Mode-gated TTY service | `/etc/systemd/system/4tw-wifi-setup.service` |
+| Getty ordering | `/etc/systemd/system/getty@tty1.service.d/4tw.conf` |
+| Graphical fail-closed dispatch | `/usr/local/libexec/4tw-session` |
 | Saved source of truth | `/config/4tw.cfg` on `4TW-CONFIG` |
-| Runtime test profile | `/run/NetworkManager/system-connections/4tw-wifi-test.nmconnection` |
+| Temporary test transfer file | `/run/NetworkManager/system-connections/4tw-wifi-test.nmconnection` |
+
+The retired `4tw-wifi-setup-server`, `4tw-wifi-setup-browser` and
+`sway-wifi-setup.conf` files are deliberately absent. Wi-Fi Setup no longer has
+an HTTP server, URL, Firefox policy exception or Firefox profile.
 
 ## Physical Acer checklist
 
 Battery tests, not yet claimed as passed:
 
-1. Confirm Ctrl+Alt+B still shows real battery data in each relevant mode.
-2. While safely supervised, confirm the one-time 10% and 6% warnings.
+1. Confirm Ctrl+Alt+B still shows real battery data in Online and Offline.
+2. While safely supervised, confirm the one-time 10% and 6% warnings, including
+   readable text warnings while the setup console is open.
 3. Connect AC at low charge and confirm no critical shutdown occurs.
 4. Confirm a genuinely discharging 4% state takes the normal clean shutdown
    path, WRITING is readable afterward, and Firefox login persists.
@@ -99,14 +121,18 @@ Battery tests, not yet claimed as passed:
 
 Wi-Fi tests, not yet claimed as passed:
 
-1. Confirm the third boot choice opens the local form without internet.
-2. Test a nonexistent SSID, then a wrong password, then valid credentials.
-3. Confirm a successful Test connects without changing `4tw.cfg`.
-4. Edit a tested value and confirm the display returns to UNTESTED.
-5. Save, restart, and confirm Online connects from the Base64 values.
-6. Confirm the Setup browser remains local-only after connection and that no
-   plaintext password appears in `journalctl` or process arguments.
+1. Select Wi-Fi Setup and confirm a text screen appears before kiosk login;
+   Firefox, Sway and FocusWriter must not be running.
+2. Confirm the existing SSID can appear but the existing password never does.
+3. Test a nonexistent SSID, then a wrong password, then valid credentials.
+4. Confirm a successful Test connects without changing `4tw.cfg` and the
+   plaintext candidate file has been removed.
+5. Edit a tested value and confirm the display returns to UNTESTED.
+6. Choose Save and Start Online; confirm Sway/Firefox starts without reboot and
+   the configured start URL loads.
+7. On a later Online boot, confirm saved credentials reconnect.
+8. Confirm no plaintext password appears in `journalctl`, process arguments or
+   persistent configuration.
 
-The next combined Release build must inspect these paths in the assembled
-rootfs and final IMG. This source change itself deliberately does not build or
-modify an IMG.
+The next combined Release build must inspect these paths in the final IMG.
+This source change deliberately does not build or modify an IMG.

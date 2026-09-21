@@ -1,15 +1,17 @@
 # Release verification
 
-## Pending battery protection and Wi-Fi Setup - configured rootfs only
+## Pending battery protection and text Wi-Fi Setup - configured rootfs only
 
-On 20 September the canonical `configure` stage installed the pending runtime
+On 21 September the canonical `configure` stage installed the pending runtime
 into `/home/<build-user>/4tw-ubuntu-sway-build/.work/rootfs` using the existing Ubuntu
 26.04 build and cache. It did not invoke the packages, IMG, IMG-verification,
 compression or export stages. The recorded runtime-source digest is:
 
 ```text
-85f8948e513e4260b12a61f3e4306d6a4b91d7663bbfee8f52f8616a056150ac
+5605a92a4c2bc4a6ef604db12c5222180caaa412523e0b12279d7d15ab317df6
 ```
+
+A fresh digest of the source tree produced the same value.
 
 Battery simulation passed all required cases: Charging at 4% never shuts down;
 11->9 warns once at 10%; 9->8 does not repeat; 7->5 warns once at 6%; 5->3
@@ -19,20 +21,38 @@ confirmed fixed 10/6/4 thresholds, a 25-second poll, shared sysfs logic, no
 shell execution, and only the exact `sudo -n /usr/local/sbin/4tw-poweroff`
 critical action.
 
-Wi-Fi tests passed Unicode/UTF-8 Base64 conversion, validation, preservation of
-comments and unrelated/future config keys, atomic replacement, fixed runtime
-keyfile permissions, password absence from every NetworkManager command,
-success/not-found/authentication/timeout responses, stale-profile cleanup,
-loopback-only HTTP, Test-without-Save, tested Save, untested confirmation,
-changed-candidate invalidation, and Shutdown-without-Save. Static policy checks
-confirmed Firefox permits only `http://127.0.0.1:48771/*`, disables form/password
-remembering and leaves the persistent Online profile untouched.
+Nine Wi-Fi-console tests passed ASCII and Unicode input, empty/invalid input,
+UTF-8 Base64 conversion, preservation of comments and unrelated/future config
+keys, atomic replacement, fixed runtime-keyfile permissions, password absence
+from every NetworkManager command, success/not-found/authentication/timeout
+responses, repeated-test cleanup, Test-without-Save, tested Save, untested
+confirmation, changed-candidate invalidation, existing-SSID default, hidden
+existing-password handling, clean poweroff, fixed Cancel choices and direct
+Online handoff. The success test confirmed the plaintext candidate keyfile is
+deleted after NetworkManager loads it.
+
+Static inspection confirmed that `4tw.mode=wifi-setup` selects the tty1 console
+service before getty/autologin; the console contains no HTTP server, setup URL,
+browser launch or shell escape. Its service has no Internet socket family and
+may write only `/config`, `/run/4tw`, and NetworkManager's RAM-backed connection
+directory. NetworkManager receives the password only through
+`/run/NetworkManager/system-connections/4tw-wifi-test.nmconnection`, mode 0600,
+under a fixed temporary profile with an 18-second deadline. The console's
+direct transition calls the same `enter_online` function used by normal Online
+boot. Online and Offline remain unchanged, while setup blocks the graphical
+session until one of those modes is selected.
+
+The former `4tw-wifi-setup-server`, `4tw-wifi-setup-browser`, and
+`sway-wifi-setup.conf` files are absent from the configured rootfs. The normal
+Firefox policy explicitly contains no setup localhost URL; its dynamic
+`start_url`, `site_lock`, and `allowed_extra_domains` behavior is unchanged.
 
 The complete configure pass also succeeded for 21 shared helper tests, 8 site
 policy tests, 5 browser-session tests, 8 timezone tests, 6 RTC tests, the
-three-entry GRUB tests, 14 portability tests, 4 compression tests, 4 cleanup
-tests, rootfs ownership/package/service inspection, the active RTC no-write
-audit, Sway's validator for all four configs, exact sudo allow/deny checks,
+three-entry GRUB tests and canonical same-boot Online handoff, 14 portability
+tests, 4 compression tests, 4 cleanup tests, rootfs
+ownership/package/service inspection, the active RTC no-write audit, Sway's
+validator for the shared, Online and Offline configs, exact sudo allow/deny checks,
 headless FocusWriter and real Firefox policy/navigation smoke testing. Firefox
 loaded 4thewords and blocked both clicked and direct external navigation.
 
@@ -40,9 +60,11 @@ Configured-rootfs inspection found `network-manager 1.54.3-2ubuntu3`, `systemd
 259.5-0ubuntu3.4`, `python3-minimal 3.14.3-0ubuntu2`, `focuswriter 1.9.0-1` and
 `firefox 155.0.1~build1`. UPower, `acpid`, power-profiles-daemon and
 network-manager-gnome are absent. All new runtime code is root-owned and not
-group/world-writable; the two services are enabled, and the Wi-Fi service is
-kernel-mode-gated and loopback-confined. `systemd-analyze verify` reported no
-unit errors. New packages: zero. Installed-package size delta: 0 KiB.
+group/world-writable; the two services are enabled, the Wi-Fi service is
+kernel-mode-gated and TTY-bound, and the setup launcher is mode 0755 while its
+Python module is mode 0644. `systemd-analyze --root=... verify` returned zero
+for the installed Wi-Fi, battery and tty1/getty units. New packages: zero.
+Installed-package size delta: 0 KiB.
 
 The GitHub release-size gate remains strict at less than 2,147,483,648 bytes.
 The existing 1,457,909,845-byte compressed artifact retains about 658 MiB of
@@ -50,7 +72,7 @@ headroom but predates this source. No size claim is made for the next artifact
 until the normal combined Release build runs its compression gate.
 
 The physical Acer battery thresholds, real Wi-Fi association/error
-classification, setup-browser confinement after association and plaintext-log
+classification, console presentation, same-boot handoff and plaintext-log
 audit remain explicitly deferred. See `docs/BATTERY-WIFI-SETUP.md`. The existing
 IMG and its checksum below remain unchanged and do not contain this pending
 feature.

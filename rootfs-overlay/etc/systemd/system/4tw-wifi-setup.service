@@ -1,27 +1,30 @@
 [Unit]
-Description=4TW-OS loopback-only Wi-Fi setup service
+Description=4TW-OS pre-graphical Wi-Fi setup console
 ConditionKernelCommandLine=4tw.mode=wifi-setup
-After=4tw-configure.service NetworkManager.service
+After=4tw-configure.service NetworkManager.service systemd-user-sessions.service plymouth-quit-wait.service
+Before=getty@tty1.service
 
 [Service]
-Type=simple
-ExecStart=/usr/local/libexec/4tw-wifi-setup-server
-Restart=on-failure
-RestartSec=2
-TimeoutStopSec=5
+Type=oneshot
+ExecStart=/usr/local/libexec/4tw-wifi-setup-console
+TimeoutStartSec=infinity
 UMask=0077
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=true
+TTYVHangup=true
+TTYVTDisallocate=true
 NoNewPrivileges=true
 PrivateTmp=true
-PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 ReadWritePaths=/config /run/4tw /run/NetworkManager/system-connections
-RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
-IPAddressDeny=any
-IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 LockPersonality=true
 
 [Install]

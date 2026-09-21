@@ -54,6 +54,19 @@ with tempfile.TemporaryDirectory() as folder:
 
 with tempfile.TemporaryDirectory() as folder:
     folder = Path(folder)
+    commands.clear()
+    connection = folder / "online.nmconnection"
+    mode = folder / "mode"
+    status = folder / "wifi-status"
+    config = appliance.ApplianceConfig(ssid=b"NetworkA", psk="Example123", timezone="Etc/UTC")
+    check(appliance.enter_online(config, successful_runner, connection, mode, status),
+          "same-boot handoff uses the canonical Online network path")
+    check(mode.read_text().strip() == "online" and status.read_text().strip() == "connected" and
+          "id=4tw-wifi" in connection.read_text() and "psk=Example123" in connection.read_text(),
+          "canonical Online handoff installs only the normal runtime profile and mode state")
+
+with tempfile.TemporaryDirectory() as folder:
+    folder = Path(folder)
     status = folder / "writing-status"
     mode = folder / "mode"
     commands.clear()

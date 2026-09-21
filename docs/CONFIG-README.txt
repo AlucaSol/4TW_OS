@@ -6,8 +6,9 @@ Do not change the key names. Do not add quotes around values.
 wifi_ssid_b64 and wifi_psk_b64 are UTF-8 Base64 text, NOT encryption.
 Anyone with this USB can decode them. Keep credentials out of source control.
 Both may be left empty, but then Wi-Fi will not connect. The easiest setup is
-to boot this USB, select Wi-Fi Setup, and use its Test and Save buttons. The
-manual Base64 method described here remains an alternative.
+to boot this USB, select Wi-Fi Setup, enter the Wi-Fi name and hidden password,
+test the connection, then choose Save and Start Online. No reboot is normally
+needed. The manual Base64 method described here remains an alternative.
 
 start_url controls the one page Firefox opens. It must be an http:// or
 https:// URL with a valid hostname. HTTPS is recommended. A missing or invalid

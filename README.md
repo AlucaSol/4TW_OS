@@ -2,7 +2,7 @@
 
 This Ubuntu/Sway implementation is self-contained.
 
-Ubuntu 26.04 amd64 → Microsoft-signed Ubuntu shim → Canonical-signed GRUB and kernel → a three-choice appliance menu → systemd → automatic kiosk login → Sway → one Firefox kiosk, one fullscreen Offline Typewriter, or the local-only Wi-Fi Setup form.
+Ubuntu 26.04 amd64 → Microsoft-signed Ubuntu shim → Canonical-signed GRUB and kernel → a three-choice appliance menu → systemd → either the pre-graphical Wi-Fi Setup console or automatic kiosk login → Sway → one Firefox kiosk or one fullscreen Offline Typewriter.
 
 Firefox uses Mozilla's official APT repository, not Snap or a third-party browser build. There is no desktop environment, bar, launcher, file manager, terminal shortcut, SSH server, or general passwordless sudo. Closing Firefox or Sway requests shutdown; it does not open a shell.
 
@@ -140,9 +140,9 @@ unset or missing optional cache is the normal fresh-clone case and is silent.
 3. Reinsert the USB into Windows. Open `4TW-CONFIG` and edit `4tw.cfg` in Notepad. If Windows offers to format an unfamiliar Linux or EFI partition, **cancel**. `4TW-WRITING` is the normal Windows-readable document volume.
 4. `start_url=` selects the Online kiosk site; `site_lock=auto` derives its domain filter from that URL, and `allowed_extra_domains=` can add comma-separated supporting hostnames. Keep `timezone=auto`, or enter a valid IANA name such as `timezone=Australia/Darwin` for a manual override. `keyboard_backlight=off` requests an initial off state when Linux exposes a standard keyboard LED; use `keep` to retain the firmware state. Do not add quotation marks around these values.
 5. Optionally edit `4tw-boot.cfg`: use `set default_mode="online"` or `set default_mode="offline"`. The five-second menu always keeps all three choices; invalid/missing settings default Online. This change never requires a rebuild or reflash.
-6. Safely eject, then use the Acer's F12 menu to boot the USB with Secure Boot still enabled. Select **Wi-Fi Setup** to enter, test and save the network details. Choose **Save and Restart Online** when ready.
+6. Safely eject, then use the Acer's F12 menu to boot the USB with Secure Boot still enabled. Select **Wi-Fi Setup**, enter the Wi-Fi name and hidden password, test the connection, then choose **Save and Start Online**. Sway and Firefox start only after setup finishes; no reboot is normally needed.
 
-### Manual / alternative Wi-Fi setup from Windows
+### Manual Wi-Fi Setup / Alternative Method
 
 The original Windows method remains available. Put the Base64 SSID/password in
 the flashed USB's `4TW-CONFIG/4tw.cfg`; never put credentials in this repository.
@@ -171,9 +171,11 @@ installation. Online preserves the Wi-Fi/Firefox/4thewords kiosk. Offline does
 not launch Firefox or automatic timezone lookup; it stops NetworkManager and
 chrony for that boot, mounts only `4TW-WRITING` at `/writing` with
 `noexec,nodev,nosuid`, and launches Ubuntu's packaged FocusWriter fullscreen.
-Wi-Fi Setup opens a separate disposable Firefox profile at a loopback-only form,
-where credentials can be tested without saving and then explicitly committed to
-`4TW-CONFIG`. It never becomes the automatic default.
+Wi-Fi Setup runs a fixed-purpose text screen on the physical console before
+Sway, Firefox, FocusWriter or the kiosk login starts. Credentials can be tested
+without saving, then explicitly committed to `4TW-CONFIG`; Save and Start Online
+uses the same Online connection and Firefox launch path in the same boot. It
+never becomes the automatic default and exposes no shell.
 
 FocusWriter defaults to UTF-8 `.txt` files and `/writing/Drafts`. The most recently modified eligible `.txt` opens, or a persistent timestamped Draft is created. FocusWriter 1.9.0 has a persistent five-minute emergency recovery cache but no ordinary timed file autosave, so **Ctrl+S remains necessary**. Its own New/Open/Save/Save As dialogs stay usable. See `docs/DUAL-MODE.md` for Windows access and the Acer test checklist.
 

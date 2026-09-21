@@ -20,7 +20,9 @@ unset gpu
 mode=$(/usr/bin/cat /run/4tw/mode 2>/dev/null)
 case "$mode" in
     offline) config=/etc/4tw/sway-offline.conf ;;
-    wifi-setup) config=/etc/4tw/sway-wifi-setup.conf ;;
+    # The root-owned setup service must change mode before this login starts.
+    # A failed setup must never fall through into a graphical session or shell.
+    wifi-setup) exec /usr/bin/sudo -n /usr/local/sbin/4tw-poweroff ;;
     *) mode=online; config=/etc/4tw/sway-online.conf ;;
 esac
 /usr/bin/dbus-run-session -- /usr/bin/sway --config "$config"
