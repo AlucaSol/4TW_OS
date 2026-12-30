@@ -142,6 +142,9 @@ unset or missing optional cache is the normal fresh-clone case and is silent.
 5. Optionally edit `4tw-boot.cfg`: use `set default_mode="online"` or `set default_mode="offline"`. The five-second menu always keeps all three choices; invalid/missing settings default Online. This change never requires a rebuild or reflash.
 6. Safely eject, then use the Acer's F12 menu to boot the USB with Secure Boot still enabled. Select **Wi-Fi Setup**, enter the Wi-Fi name and hidden password, test the connection, then choose **Save and Start Online**. Sway and Firefox start only after setup finishes; no reboot is normally needed.
 
+### Alternate config files
+The 4thewords compatible config file is created by default, however if you are using ProtonDocs instead, I have pre-made a config file in the 'alternate config files' folder which is suited for that. Just open 4tw-proton.cfg in notepad or notepad++, copy the entire contents, open the active config.cfg, delete everything and paste the proton contents in there. If you have manually created the base64 password hashes, dont delete those from the active config file, obviously.
+
 ### Manual Wi-Fi Setup / Alternative Method
 
 The original Windows method remains available. Put the Base64 SSID/password in
